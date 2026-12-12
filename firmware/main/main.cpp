@@ -99,7 +99,7 @@ static EyeOffset eye_glance_offset(uint32_t now_ms, bool enabled)
 
 #if CONFIG_NK_BOARD_STACKCHAN || CONFIG_NK_BOARD_STOPWATCH
 // StopWatch のビルドもこの枝（466×466 の円形。4 倍 = 288×224。目と口のスプライトを、本体の傾きに合わせて画面の中心のまわりに回して送る〔stopwatch_ui.cpp〕。
-// どの角度でも半径 183 の円に収まる）。画面は PSRAM のフレームバッファ越しで、全面を毎回消すと 1 回に 434 KB を送ることになるので、
+// 顔は枠の中心から 20 px 下げて置く。どの角度でも半径 172 の円に収まる）。画面は PSRAM のフレームバッファ越しで、全面を毎回消すと 1 回に 434 KB を送ることになるので、
 // 変わった部分だけを送るこの描き方が要る。以下は StackChan の説明。
 // DLS-092: 顔の形は 128×128 の画面の大きさ（幅 72・高さ 56）で決め、scale 倍して描く。320×240 の StackChan は 2.25 倍（3 倍の 75 %、ユーザー指定）。
 // 線は scale > 1 なら太線（太さ約 scale px）で描く（1 px の線は大きい顔では細すぎる）。太線は三角形 2 枚と両端の円で描く。
@@ -216,9 +216,9 @@ static void draw_face(bool force)
     const int fcy = static_cast<int>(std::lround((kFaceCenterY + sleep_offset) * scale));
 
 #if CONFIG_NK_BOARD_STOPWATCH
-    // 円形の画面: 部分ごとに、回して送る（離れた目と口を 1 回の転送にまとめない）。force のときは、呼び手の nk_sw_frame_begin が 1 回にまとめる。
+    // 円形の画面: 部分ごとに、回して送る（離れた目と口を 1 回の転送にまとめない）。force のときは、呼び手の nk_sw_frame_begin が
+    // 画面を消して（ミュートの縁を残す）、1 回の転送にまとめる。
     if (canvas_ready) {
-        if (force) M5.Display.fillScreen(TFT_BLACK);
         for (int i = 0; i < 2; ++i) {
             if (!(i == 0 ? eye_dirty : mouth_dirty)) continue;
             const int64_t t0 = esp_timer_get_time();
@@ -856,7 +856,7 @@ extern "C" void app_main(void)
         if (has_display) nk_sw_frame_begin(force_redraw, nk_display_style_is_face(style));
 #endif
         if (has_display && style == static_cast<uint8_t>(DisplayStyle::Orb)) {
-#if CONFIG_NK_BOARD_STACKCHAN || CONFIG_NK_BOARD_STOPWATCH
+#if CONFIG_NK_BOARD_STACKCHAN   // StopWatch は nk_sw_frame_begin が消す（ミュートの縁を残す）
             if (force_redraw) M5.Display.fillScreen(TFT_BLACK);
 #endif
             if (!nk_display_orb_draw(button_ms, mood.asleep, mood.happy, voice_player_mouth_open(),
