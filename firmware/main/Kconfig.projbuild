@@ -14,4 +14,18 @@ menu "nonkiai board"
             Select it with sdkconfig.defaults.stackchan, not by hand: that file also sets the 16 MB flash,
             the Quad PSRAM, the 64 KiB data cache and the partition table with the font partition. The build also
             passes the named core flags (cmake/nk_core_flags.cmake) that make the 64 KiB data cache safe and the speech fast enough.
+
+    # StopWatch のビルドは sdkconfig.defaults.stopwatch を sdkconfig.defaults のあとに足して選ぶ（ビルドの手順は、そのファイルの先頭）。
+    config NK_BOARD_STOPWATCH
+        bool "Build for M5Stack StopWatch (16 MB flash, Octal PSRAM)"
+        depends on SPIRAM_MODE_OCT && ESPTOOLPY_FLASHSIZE_16MB && !NK_BOARD_STACKCHAN
+        default n
+        help
+            Build the app for the M5Stack StopWatch (ESP32-S3R8, 1.75 inch round AMOLED 466x466) instead of
+            the AtomS3R / EchoS3R. The built-in speaker and microphone (ES8311 on the internal I2C, set up by
+            M5Unified) are used, the board check expects board_M5StopWatch, and the app marker becomes
+            NKBOARD1stopwatch (BLE STATUS 0xA5 = 4). The IR output and the SG90 servo are left out (GPIO47 is
+            the internal I2C and GPIO2 is KEY A on this board). The face follows gravity (0 / 180 degrees) and
+            KEY B toggles mute (main/stopwatch_ui.cpp).
+            Select it with sdkconfig.defaults.stopwatch, not by hand: that file also sets the 16 MB flash.
 endmenu

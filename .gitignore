@@ -3,5 +3,7 @@ firmware/build_*/
 firmware/managed_components/
 firmware/sdkconfig
 firmware/sdkconfig.old
+firmware/sdkconfig.stopwatch
+firmware/sdkconfig.stopwatch.old
 __pycache__/
 *.pyc

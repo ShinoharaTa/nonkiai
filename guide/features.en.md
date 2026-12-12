@@ -14,6 +14,21 @@ The firmware in this repository also runs on the M5Stack StackChan (16 MB flash)
 
 To flash, connect the StackChan to the flashing page (USB): the page recognizes the device and uses the StackChan set (`firmware/prebuilt-stackchan/`). It refuses to write an app built for another device (an app for another device does not boot on it). With esptool, run `esptool.py --chip esp32s3 -p <PORT> write_flash @flash_args` in `firmware/prebuilt-stackchan/`.
 
+<a id="stopwatch"></a>
+
+## Using StopWatch
+
+The firmware in this repository also runs on the M5Stack StopWatch (SKU C152: ESP32-S3R8, 16 MB flash, 1.75 inch round display). No Voice Base is needed (it uses the built-in speaker and microphone). Listening, replies, singing and stories work the same as on the ATOMS3R; these things differ on the StopWatch.
+
+- **Screen orientation**: it tells the hand-held orientation (buttons at the top) from the orientation when it hangs from your neck or a bag by the strap (buttons at the bottom) by the tilt of the device, and rotates the screen 180° so the face is never upside down. It switches when the device has been tilted more than about 24° the other way for 0.5 seconds. Lying flat or on its side, it keeps the last orientation.
+- **Mute**: each short press of the blue button (KEY B) turns the sound off and on. While muted, a crossed-out speaker mark is shown at the bottom of the screen; listening and the mouth animation go on (only the sound is off). The state survives power-off. The volume setting does not change.
+- **Yellow button (KEY A)**: a short press switches between the face and the orb and says a test phrase. A long press only says the test phrase. During a song, a press stops the song.
+- **Tapping the screen**: stops the voice that is speaking or singing.
+- **No sleeping when laid down**: the ATOMS3R falls asleep when tilted far from the posture it booted in, but the StopWatch changes posture as you put it down, hang it or hold it, so it does not sleep by posture.
+- **Not available**: infrared output (the infrared part of toy mode) and the servo are not available (on the StopWatch those pins are used by internal wiring and a button). The spoken replies of toy mode still work.
+
+To flash, build it and use `idf.py` ([Setup](setup.en.md#s6)). There is no prebuilt set and no StopWatch guide on the flashing page (USB) yet. The settings page (Bluetooth) works as it is.
+
 <a id="english"></a>
 
 ## Using it in English

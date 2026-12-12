@@ -45,6 +45,21 @@ cd firmware
 idf.py -B build_stackchan -D SDKCONFIG=sdkconfig.stackchan -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.stackchan" build
 ```
 
+The StopWatch build also uses its own build directory and settings (the partition table is the same `partitions.csv` as the ATOMS3R). The first time, follow the build with `flash` to write everything (app, voice model, dictionary and recognition weights).
+
+```sh
+cd firmware
+idf.py -B build_stopwatch -D SDKCONFIG=sdkconfig.stopwatch -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.stopwatch" build
+idf.py -B build_stopwatch -D SDKCONFIG=sdkconfig.stopwatch -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.stopwatch" -p <PORT> flash
+```
+
+Before the first flash of a StopWatch that had other firmware on it (the factory firmware, for example), erase the settings area and the user dictionary area (data of the previous firmware is left there). If flashing fails, keep USB connected, hold the power button (the green LED blinks) to enter download mode, and try again.
+
+```sh
+python -m esptool --chip esp32s3 -p <PORT> erase_region 0x9000 0x6000
+python -m esptool --chip esp32s3 -p <PORT> erase_region 0x795000 0x6B000
+```
+
 The sources and weights are in the repository. The only things fetched from the network at build time are ESP-IDF's dependency components.
 
 <a id="s7"></a>

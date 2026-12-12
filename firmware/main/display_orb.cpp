@@ -7,6 +7,7 @@
 #include "esp_memory_utils.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "sdkconfig.h"
 
 namespace {
 M5Canvas canvas(&M5.Display);
@@ -128,7 +129,13 @@ bool nk_display_orb_draw(uint32_t now_ms, bool asleep, bool happy, bool mouth_op
             }
         }
     }
+#if CONFIG_NK_BOARD_STOPWATCH
+    // StopWatch（466×466 の円形）: 128×128 の絵を 2 倍にして、画面の中央に出す（左上に等倍で出すと、円の外に欠ける）。
+    canvas.setPivot(64.0f, 64.0f);
+    canvas.pushRotateZoom(M5.Display.width() * 0.5f, M5.Display.height() * 0.5f, 0.0f, 2.0f, 2.0f);
+#else
     canvas.pushSprite(0,0);
+#endif
     const uint32_t elapsed = static_cast<uint32_t>(esp_timer_get_time()-start);
     static uint32_t frames = 0, max_us = 0;
     static uint64_t total_us = 0;

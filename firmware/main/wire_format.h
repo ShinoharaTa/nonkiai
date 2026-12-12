@@ -217,6 +217,7 @@ enum {
     NK_BOARD_ATOMS3R   = 1,  // AtomS3R（+ Echo Base）。M5 の board_M5AtomS3R。目印の kind は atoms3r
     NK_BOARD_ECHOS3R   = 2,  // EchoS3R。M5 の board_M5AtomVoiceS3R。同じアプリが載るので、目印の kind は atoms3r
     NK_BOARD_STACKCHAN = 3,  // StackChan。M5 の board_M5StackChan。このリポジトリの StackChan のビルド（DLS-281）が送る。目印の kind は stackchan
+    NK_BOARD_STOPWATCH = 4,  // StopWatch。M5 の board_M5StopWatch。StopWatch のビルド（Kconfig の NK_BOARD_STOPWATCH）が送る。目印の kind は stopwatch
 };
 
 // DLS-280: アプリのイメージの機種の目印。"NKBOARD1" + kind + NUL を `.rodata_custom_desc` に置く（NKFLAGS1・NKSTT32* と同じ置き方。firmware/main/app_board_kind.c）。

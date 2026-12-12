@@ -9,7 +9,9 @@
 #include "sdkconfig.h"
 #endif
 
-#if CONFIG_NK_BOARD_STACKCHAN
+#if CONFIG_NK_BOARD_STACKCHAN || CONFIG_NK_BOARD_STOPWATCH
+// StopWatch のビルドもこの枝: StopWatch の GPIO2 はボタン KEY A（押すと GND に落ちる入力）なので、SG90 の LEDC を出すと、ボタンが効かなくなるうえ、押した時に出力を GND へ短絡する。
+// 設定の画面の「サーボで動く」のスイッチは保存されるだけで、何も動かさない。以下は StackChan の説明。
 // DLS-284（nonkiai-stackchan-dev の servo_option.cpp と同じ）: StackChan に SG90 は付いていない。Grove の GPIO2 は StackChan の外付け I2C（Port A）の SDA なので、
 // SG90 の LEDC（sg90_servo）がその線を奪わないよう、PWM は出さない（付け外しも、動きのタスクも作らない）。
 // 設定の画面の「サーボで動く」のスイッチ（nk_voice_config_get_servo_enabled。CTRL 0x29 / STATUS 0xA0）は、StackChan では首（stackchan_head.cpp）の入り切りに使う。
@@ -203,4 +205,4 @@ bool nk_servo_goto(uint8_t deg)
     xSemaphoreGive(s.lock);
     return accepted;
 }
-#endif  // CONFIG_NK_BOARD_STACKCHAN
+#endif  // CONFIG_NK_BOARD_STACKCHAN || CONFIG_NK_BOARD_STOPWATCH

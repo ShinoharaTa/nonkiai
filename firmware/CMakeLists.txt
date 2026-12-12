@@ -99,6 +99,9 @@ project(nonkiact2_sampler)
 nk_board_check_after_project()   # project() の前に決めた NK_BOARD_STACKCHAN と、IDF が決めた CONFIG_NK_BOARD_STACKCHAN が食い違えば止まる
 if(CONFIG_NK_BOARD_STACKCHAN)
     message(STATUS "nonkiai board: StackChan（CONFIG_NK_BOARD_STACKCHAN=y。アプリの目印は NKBOARD1stackchan）")
+elseif(CONFIG_NK_BOARD_STOPWATCH)
+    # StopWatch のビルド（sdkconfig.defaults.stopwatch）。PSRAM が AtomS3R と同じ Octal なので、コアの NONKI_* の既定もフラグも AtomS3R と同じ（project() の前の判定は要らない）。
+    message(STATUS "nonkiai board: StopWatch（CONFIG_NK_BOARD_STOPWATCH=y。アプリの目印は NKBOARD1stopwatch）")
 else()
     message(STATUS "nonkiai board: AtomS3R / EchoS3R（既定。アプリの目印は NKBOARD1atoms3r）")
 endif()

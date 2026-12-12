@@ -34,6 +34,7 @@ static uint8_t board_kind_of(m5::board_t board)
         case m5::board_t::board_M5AtomS3R:      return NK_BOARD_ATOMS3R;
         case m5::board_t::board_M5AtomVoiceS3R: return NK_BOARD_ECHOS3R;
         case m5::board_t::board_M5StackChan:    return NK_BOARD_STACKCHAN;
+        case m5::board_t::board_M5StopWatch:    return NK_BOARD_STOPWATCH;
         default:                                return NK_BOARD_UNKNOWN;
     }
 }
@@ -51,7 +52,8 @@ bool nk_board_codec_write_reg(uint8_t, uint8_t, uint8_t *read_back, bool *wrote)
     return false;
 }
 #else
-// ES8311 の I2C アドレス（Echo Base / EchoS3R とも 0x18）。
+// ES8311 の I2C アドレス（Echo Base / EchoS3R / StopWatch とも 0x18）。
+// StopWatch の ES8311 は内部バス（SDA47 / SCL48）で、M5Unified の In_I2C がいつもそのピンなので、下の一時的な切り替えは何もしない。
 static constexpr uint8_t kEs8311Addr = 0x18;
 
 bool nk_board_codec_read_reg(uint8_t reg, uint8_t *value)
@@ -76,7 +78,7 @@ bool nk_board_codec_write_reg(uint8_t reg, uint8_t value, uint8_t *read_back, bo
 }
 #endif  // CONFIG_NK_BOARD_STACKCHAN
 
-#if !CONFIG_NK_BOARD_STACKCHAN
+#if !CONFIG_NK_BOARD_STACKCHAN && !CONFIG_NK_BOARD_STOPWATCH
 // ---- EchoS3R の判別を M5Unified に任せきりにしない ----
 // M5Unified は画面が見つからず IMU も居ないとき、内部 I2C (SDA45 / SCL0) の ES8311 (0x18) が ACK を返すかを
 // M5GFX のソフト I2C で見て EchoS3R (board_M5AtomVoiceS3R) と判別する。そのソフト I2C は SCL を下げた直後に SDA を
@@ -109,7 +111,7 @@ struct DisplayBoardTag {
     friend type display_board_member(DisplayBoardTag);
 };
 template struct DisplayBoardAccess<DisplayBoardTag, &lgfx::LGFX_Device::_board>;
-#endif  // !CONFIG_NK_BOARD_STACKCHAN（EchoS3R の判別）
+#endif  // !CONFIG_NK_BOARD_STACKCHAN && !CONFIG_NK_BOARD_STOPWATCH（EchoS3R の判別。StopWatch では GPIO45 が画面の QSPI なので、I2C として触らない）
 
 void nk_board_init(void)
 {
@@ -124,6 +126,14 @@ void nk_board_init(void)
     cfg.internal_mic = true;
     cfg.internal_spk = true;
     constexpr auto expected_board = m5::board_t::board_M5StackChan;
+    const bool es8311_internal = false;
+#elif CONFIG_NK_BOARD_STOPWATCH
+    // StopWatch: スピーカー（ES8311 の DAC + アンプ AW8737A）もマイク（ES8311 の ADC）も内蔵で、M5Unified が internal_spk / internal_mic で設定する
+    // （I2S は BCK17 / WS15 / MCK18、スピーカーは DOUT21・I2S0、マイクは DIN16・I2S1。コーデックとアンプの電源は I/O エキスパンダ M5IOE1 の G3 / G10）。
+    // 外付けの Echo Base は無いので、AtomS3R・EchoS3R の設定（atomic_echo・ES8311 の探索）は持ち込まない。
+    cfg.internal_mic = true;
+    cfg.internal_spk = true;
+    constexpr auto expected_board = m5::board_t::board_M5StopWatch;
     const bool es8311_internal = false;
 #else
     // EchoS3R (board_M5AtomVoiceS3R) の I2S ピンと ES8311 の設定は、M5Unified が internal_mic の
@@ -151,8 +161,8 @@ void nk_board_init(void)
 
     M5.begin(cfg);
 
-#if CONFIG_NK_BOARD_STACKCHAN
-    // 想定の機種でなければ起動しない。StackChan のアプリを別の機種（AtomS3R など）に書くと、M5Unified がその機種の設定で動き、StackChan の想定
+#if CONFIG_NK_BOARD_STACKCHAN || CONFIG_NK_BOARD_STOPWATCH
+    // 想定の機種でなければ起動しない（StopWatch のビルドも同じ）。StackChan のアプリを別の機種（AtomS3R など）に書くと、M5Unified がその機種の設定で動き、StackChan の想定
     // （内蔵スピーカー・内部バス）とずれたまま鳴らず・設定を壊しかねない。USB の書き込み画面は、書く前に NKBOARD1 の目印でこの組み合わせを断る（app_board_kind.c）。
     if (M5.getBoard() != expected_board) {
         ESP_LOGE(kTag, "Expected board %d, detected board %d", (int)expected_board, (int)M5.getBoard());
@@ -178,6 +188,10 @@ void nk_board_init(void)
 #if CONFIG_NK_BOARD_STACKCHAN
     s_codec_sda = -1;
     s_codec_scl = -1;
+#elif CONFIG_NK_BOARD_STOPWATCH
+    // StopWatch の ES8311 は内部バス（タッチ CST820・BMI270・RTC・M5PM1・M5IOE1 と同じ SDA47 / SCL48）。
+    s_codec_sda = 47;
+    s_codec_scl = 48;
 #endif
 
     if (es8311_internal && !is_echos3r) {
@@ -205,6 +219,12 @@ void nk_board_init(void)
     // 生成される。
     auto spk_cfg = M5.Speaker.config();
     spk_cfg.task_priority = 4;
+#if CONFIG_NK_BOARD_STOPWATCH
+    // StopWatch: M5Unified の既定は magnification 4・ES8311 の REG32 = 0xCB（+6 dB）で、同じ音量の値が AtomS3R の旧い鎖（magnification 1・REG32 = 0xFF = +32 dB）より
+    // 14 dB 小さい。REG32 は M5Unified が Speaker.begin のたびに書き直すので触らず、差の 26 dB（= 20 倍）を magnification に入れて、
+    // 同じ音量の値が同じデジタルの利得になるようにする（voice_player.cpp の kStopwatchDacReg）。音量 164 以上で満点を超えて割れるのも、AtomS3R の旧い鎖と同じ。
+    spk_cfg.magnification = 20;
+#endif
     M5.Speaker.config(spk_cfg);
 
     // 起動時点ではまだ spk_task は生成されていない想定（-1 になるのが正常）。

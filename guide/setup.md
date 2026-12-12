@@ -45,6 +45,21 @@ cd firmware
 idf.py -B build_stackchan -D SDKCONFIG=sdkconfig.stackchan -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.stackchan" build
 ```
 
+StopWatch 向けも、別のビルドディレクトリと設定でビルドします（区画表は ATOMS3R と同じ `partitions.csv`）。初めて書くときは、ビルドに続けて `flash` で全体（アプリ・声のモデル・辞書・音声認識の重み）を書きます。
+
+```sh
+cd firmware
+idf.py -B build_stopwatch -D SDKCONFIG=sdkconfig.stopwatch -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.stopwatch" build
+idf.py -B build_stopwatch -D SDKCONFIG=sdkconfig.stopwatch -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.stopwatch" -p <PORT> flash
+```
+
+出荷時のファームなど、別のファームが入っていた StopWatch に初めて書くときは、先に設定の領域とユーザー辞書の領域を空にします（前のファームのデータが残っているためです）。書き込みに失敗するときは、USB をつないだまま電源ボタンを長押しして（緑の LED が点滅）、ダウンロードモードにしてからやり直します。
+
+```sh
+python -m esptool --chip esp32s3 -p <PORT> erase_region 0x9000 0x6000
+python -m esptool --chip esp32s3 -p <PORT> erase_region 0x795000 0x6B000
+```
+
 ソースと重みはリポジトリに入っています。ビルドのときにネットから取ってくるのは、ESP-IDF の依存コンポーネントだけです。
 
 <a id="s7"></a>

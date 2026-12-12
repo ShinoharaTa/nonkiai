@@ -12,6 +12,7 @@ This repository is a snapshot synced from the development repository. It does no
 
 ## Changelog
 
+- 2026-12-13 [StopWatch support](guide/features.en.md#stopwatch): the same repository builds and flashes for the M5Stack StopWatch too. The screen flips to follow the tilt of the device, and the blue button mutes it
 - 2026-12-11 [Tells a story when you say "ohanashi"](#story): in plush mode, say "ohanashi" (story) and it tells a short story (for now, three short placeholder folk tales until the real stories are ready; Japanese and English). You can try them from the settings page without speaking. The bundled recognition model (Nonki-chan) now has 21 outputs, including "ohanashi"
 - 2026-12-11 [Change speaking speed and pitch inside a sentence](guide/features.en.md#voicecmd): write a marker such as `###FH` at the start of a sentence (or after 「。」) and that utterance is spoken faster and higher (or slower and lower)
 - 2026-12-11 [StackChan microphone sensitivity](guide/features.en.md#stackchan): the StackChan listening microphone sensitivity can be set in 7 steps from the settings page (default +14 dB)
@@ -152,7 +153,7 @@ flowchart LR
 
 | Item | Details |
 |---|---|
-| Hardware | M5Stack ATOMS3R (ESP32-S3) with Atomic Voice Base, or M5Stack StackChan (16 MB flash); USB-C cable |
+| Hardware | M5Stack ATOMS3R (ESP32-S3) with Atomic Voice Base, or M5Stack StackChan (16 MB flash), or M5Stack StopWatch (16 MB flash; [build and flash it](guide/features.en.md#stopwatch)); USB-C cable |
 | Firmware | ESP-IDF 5.4.4 (`firmware/dependencies.lock`), M5Unified, esp-dsp |
 | Speech recognition | nonkiKWS (formerly stt32; source copy in `firmware/third_party/stt32` and weights in `firmware/data/stt32` included) |
 | Speech synthesis | A copy of nonkiTTS (derived from sanoTTS-jp; `firmware/third_party/sanoTTS-jp`) and a kanji dictionary (derived from NAIST-JDIC) |
@@ -165,7 +166,7 @@ The weather is fetched from [Open-Meteo](https://open-meteo.com/) by the browser
 
 All models together take about 6 MB (recognition about 1.6 MB, speech synthesis about 1.6 MB, reading dictionary about 3.0 MB; all INT8). They live in the microcontroller's flash memory.
 
-See [Setup](guide/setup.en.md) for the browser pages and [Additional features](guide/features.en.md) for StackChan, servo and speed and pitch controls.
+See [Setup](guide/setup.en.md) for the browser pages and [Additional features](guide/features.en.md) for StackChan, StopWatch, servo and speed and pitch controls.
 
 <a id="s17"></a>
 

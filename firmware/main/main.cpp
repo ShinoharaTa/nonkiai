@@ -36,6 +36,11 @@
 #include "stackchan_head.h"   // DLS-284: 首（nk_head_init）・頭のタッチ（nk_head_touch_*）。StackChan のビルドだけ（nonkiai-stackchan-dev ab4668f の移し）
 #include "subtitle.h"         // DLS-284: 字幕（nk_subtitle_init / nk_subtitle_draw）。同上
 #endif
+#if CONFIG_NK_BOARD_STOPWATCH
+#include <algorithm>
+#include <cmath>
+#include "stopwatch_ui.h"     // 画面の上下の向き（重力に合わせて 0° / 180°）とミュート。StopWatch のビルドだけ
+#endif
 
 static const char *const kTag = "nk-main";
 
@@ -92,7 +97,9 @@ static EyeOffset eye_glance_offset(uint32_t now_ms, bool enabled)
     };
 }
 
-#if CONFIG_NK_BOARD_STACKCHAN
+#if CONFIG_NK_BOARD_STACKCHAN || CONFIG_NK_BOARD_STOPWATCH
+// StopWatch のビルドもこの枝（466×466 の円形。4 倍 = 288×224 で、円に内接する正方形〔一辺 329〕に収まる）。画面は PSRAM のフレームバッファ越しで、
+// 全面を毎回消すと 1 回に 434 KB を送ることになるので、変わった部分だけを送るこの描き方が要る。以下は StackChan の説明。
 // DLS-092: 顔の形は 128×128 の画面の大きさ（幅 72・高さ 56）で決め、scale 倍して描く。320×240 の StackChan は 2.25 倍（3 倍の 75 %、ユーザー指定）。
 // 線は scale > 1 なら太線（太さ約 scale px）で描く（1 px の線は大きい顔では細すぎる）。太線は三角形 2 枚と両端の円で描く。
 // drawWideLine はふちのなめらかさのために画素を読み戻し、1 ビットのパレットのスプライトでは落ちる（実機で LoadProhibited）。
@@ -182,7 +189,11 @@ static void draw_face(bool force)
     static float scale = 0.0f;
     static Part parts[2] = {{&eye_canvas, 0, 0, 0, 0, false}, {&mouth_canvas, 0, 0, 0, 0, false}};
     if (scale == 0.0f) {
+#if CONFIG_NK_BOARD_STOPWATCH
+        scale = 4.0f;
+#else
         scale = std::min(M5.Display.width(), M5.Display.height()) >= 200 ? 2.25f : 1.0f;
+#endif
         const int geo[2][4] = {{0, 0, kFaceWidth, kSplitY}, {kMouthX, kSplitY, kMouthWidth, kFaceHeight - kSplitY}};
         for (int i = 0; i < 2; ++i) {
             Part &p = parts[i];
@@ -350,7 +361,18 @@ static int64_t s_bar_us = 0;     // 描画に使った時間の合計
 static int s_bar_draws = 0;
 static int s_bar_last_pct = -1;
 
-#if CONFIG_NK_BOARD_STACKCHAN
+// 起動画面と、顔を出す前の画面の向き。StopWatch は、起動時に読んだ重力の向きで上下を決める（stopwatch_ui.cpp の nk_sw_init）。ほかは今までどおり 1。
+static uint8_t boot_rotation()
+{
+#if CONFIG_NK_BOARD_STOPWATCH
+    return (nk_board_base_rotation() + (nk_sw_flipped() ? 2 : 0)) % 4;
+#else
+    return nk_board_base_rotation();
+#endif
+}
+
+#if CONFIG_NK_BOARD_STACKCHAN || CONFIG_NK_BOARD_STOPWATCH
+// StopWatch のビルドもこの枝（466×466 の中央に 3 倍 = 384×384 の範囲。円形だが、いちばん上の行〔声の名前〕も弦の幅に収まる）。以下は StackChan の説明。
 // DLS-285: StackChan の起動画面（声の名前・booting・プログレスバー・段の名前）を 320×240 の中央に 2 倍で出す。
 // nonkiai-stackchan-dev 7a4f45d（向こうの DLS-098）の実装のまま（この枝の中は原文）。
 // 配置は AtomS3R の 128×128 の座標で書き、画面の中央を基準に倍率をかけて写す。StackChan（320×240）は 2 倍（文字も 2 倍）。
@@ -360,7 +382,11 @@ struct BootLayout {
     int s, cx, cy;
     BootLayout() {
         const int w = M5.Display.width(), h = M5.Display.height();
+#if CONFIG_NK_BOARD_STOPWATCH
+        s = 3;
+#else
         s = std::min(w, h) >= 200 ? 2 : 1;
+#endif
         cx = w / 2;
         cy = h / 2;
     }
@@ -380,7 +406,7 @@ extern "C" void nk_boot_progress(const char *label, int pct)
     if (pct > 100) pct = 100;
     if (!s_bar_inited) {
         s_bar_inited = true;
-        M5.Display.setRotation(1);
+        M5.Display.setRotation(boot_rotation());
         M5.Display.fillScreen(TFT_BLACK);
     }
     const BootLayout L;
@@ -456,7 +482,7 @@ extern "C" void nk_boot_progress(const char *label, int pct)
     if (pct > 100) pct = 100;
     if (!s_bar_inited) {
         s_bar_inited = true;
-        M5.Display.setRotation(1);
+        M5.Display.setRotation(boot_rotation());
         M5.Display.fillScreen(TFT_BLACK);
         M5.Display.drawRect(kX - 2, kY - 2, kW + 4, kH + 4, TFT_WHITE);
         M5.Display.setTextDatum(middle_center);
@@ -590,9 +616,16 @@ extern "C" void app_main(void)
 
     // M5.begin は IMU とスピーカーの両方の前提なので board 側に一本化してある。
     nk_board_init();
+#if CONFIG_NK_BOARD_STOPWATCH
+    nk_sw_init();   // 起動画面の向き（重力）と、NVS のミュート。最初の起動画面・最初の音（スピーカーの begin）より前
+#endif
     nk_boot_progress("M5 ok", 5);
 
-#if !CONFIG_NK_BOARD_STACKCHAN
+#if CONFIG_NK_BOARD_STOPWATCH
+    // IR の送信（GPIO47 と GPIO2 の RMT）は AtomS3R 専用で、StopWatch では止める: GPIO47 は内部の I2C（タッチ・IMU・コーデック・電源）の SDA、GPIO2 はボタン KEY A。
+    // 初期化しなければ nk_ir_request* は ESP_ERR_INVALID_STATE を返し、IR の送信は起きない（下の StackChan と同じ）。
+    ESP_LOGI(kTag, "IR なし（StopWatch）: nk_ir_init を呼ばない");
+#elif !CONFIG_NK_BOARD_STACKCHAN
     const esp_err_t ir_err = nk_ir_init();
     if (ir_err != ESP_OK) ESP_LOGW(kTag, "IR unavailable: %s", esp_err_to_name(ir_err));
 #else
@@ -663,7 +696,7 @@ extern "C" void app_main(void)
 
     const bool has_display = nk_board_has_display();
     if (has_display) {
-        M5.Display.setRotation(1);
+        M5.Display.setRotation(boot_rotation());
         M5.Display.fillScreen(TFT_BLACK);
 #if CONFIG_NK_BOARD_STACKCHAN
         nk_subtitle_init();   // DLS-093: font 区画があれば字幕を出す
@@ -686,7 +719,7 @@ extern "C" void app_main(void)
         if (wake_err != ESP_OK) ESP_LOGE(kTag, "wake standby not started: %s", esp_err_to_name(wake_err));
     }
 
-    uint8_t display_rotation = 1;
+    uint8_t display_rotation = boot_rotation();
     bool first_face = true;
     uint8_t style = nk_voice_config_get_display_style();
     bool force_redraw = true;
@@ -714,7 +747,12 @@ extern "C" void app_main(void)
         if (M5.BtnA.wasClicked() && !sing_stop_press) {
             // 画面のない機種は表示スタイルを切り替えず、NVS にも書かない。発声の試験だけ行う。
             if (has_display) {
+#if CONFIG_NK_BOARD_STOPWATCH
+                // StopWatch は上下の向きを重力で決めるので、ボタンでは 90° 刻みの回転を巡らず、顔とオーブを切り替える。
+                style = static_cast<uint8_t>(nk_display_style_is_face(style) ? DisplayStyle::Orb : DisplayStyle::Face);
+#else
                 style = nk_display_style_next(style);
+#endif
                 nk_voice_config_set_display_style(style);
                 if (style == static_cast<uint8_t>(DisplayStyle::Orb)) nk_display_orb_reset_failure();
                 force_redraw = true;
@@ -723,6 +761,20 @@ extern "C" void app_main(void)
             say_button_speech();
         }
         if (M5.BtnA.wasReleased()) { nk_imu_note_button(button_ms, false); sing_stop_press = false; }
+#if CONFIG_NK_BOARD_STOPWATCH
+        // KEY B（青）の短押し: ミュートの切り替え（NVS に保存。印は下の nk_sw_draw_overlay）。押した衝撃をタップと数えないよう、KEY A と同じく前後を知らせる。
+        if (M5.BtnB.wasPressed()) nk_imu_note_button(button_ms, true);
+        if (M5.BtnB.wasClicked()) ESP_LOGI(kTag, "BtnB click -> mute=%d", (int)nk_sw_toggle_mute());
+        if (M5.BtnB.wasReleased()) nk_imu_note_button(button_ms, false);
+        // 画面のどこかをタップしたら、話している・歌っている声を止める（下の StackChan の DLS-091 と同じ。何も話していなければ何もしない）。
+        if (has_display && M5.Touch.isEnabled()) {
+            bool tapped = false;
+            for (int i = 0, n = M5.Touch.getCount(); i < n; ++i) {
+                if (M5.Touch.getDetail(i).wasPressed()) tapped = true;
+            }
+            if (tapped && voice_player_speech_stop()) ESP_LOGI(kTag, "[TOUCH] タップ -> 声を止める");
+        }
+#endif
 #if CONFIG_NK_BOARD_STACKCHAN
         // DLS-091: 画面のどこかをタップしたら、話している・歌っている声を止める。StackChan（CoreS3 系）の BtnA は画面の下の外の
         // 帯（_touch_button_height、既定 0）にしか割り当たらず押せないので、タッチの点を直接見る。何も話していなければ何もしない。
@@ -748,8 +800,15 @@ extern "C" void app_main(void)
         // 顔の目（draw_face）とサーボ（servo_option.cpp）は同じ瞬きを読む。寝ている間・タップの直後は瞬きが立たない（サーボも動かない）。
         const FaceMood mood = nk_face_mood(button_ms);
         nk_blink_step(button_ms, mood.asleep, mood.happy);
+#if CONFIG_NK_BOARD_STOPWATCH
+        // 上下の向き（重力）。首・鞄から下げた向き（KEY A / KEY B が下）のときだけ 180° 足す。
+        nk_sw_orientation_step(button_ms);
+        const uint8_t base_rotation = (nk_board_base_rotation() + (nk_sw_flipped() ? 2 : 0)) % 4;
+#else
+        const uint8_t base_rotation = nk_board_base_rotation();
+#endif
         const uint8_t rotation = nk_display_style_is_face(style)
-            ? (1 + nk_display_style_face_quarter(style)) % 4 : 1;
+            ? (base_rotation + nk_display_style_face_quarter(style)) % 4 : base_rotation;
         // 画面のない機種は回転も描画も（オーブのスプライト確保も）しない。後ろの時刻ログとスタック監視は同じように回る。
         if (has_display && rotation != display_rotation) {
             M5.Display.setRotation(rotation);
@@ -758,7 +817,7 @@ extern "C" void app_main(void)
         }
         bool draw_fallback = false;
         if (has_display && style == static_cast<uint8_t>(DisplayStyle::Orb)) {
-#if CONFIG_NK_BOARD_STACKCHAN
+#if CONFIG_NK_BOARD_STACKCHAN || CONFIG_NK_BOARD_STOPWATCH
             if (force_redraw) M5.Display.fillScreen(TFT_BLACK);
 #endif
             if (!nk_display_orb_draw(button_ms, mood.asleep, mood.happy, voice_player_mouth_open(),
@@ -774,6 +833,9 @@ extern "C" void app_main(void)
         }
 #else
         if (has_display && (nk_display_style_is_face(style) || draw_fallback)) draw_face(force_redraw);
+#endif
+#if CONFIG_NK_BOARD_STOPWATCH
+        if (has_display) nk_sw_draw_overlay(button_ms, force_redraw);   // ミュートの印（顔・オーブの外、今の向きの下端）
 #endif
         force_redraw = false;
         if (first_face) {

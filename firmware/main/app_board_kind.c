@@ -7,6 +7,8 @@
 //   atoms3r    AtomS3R（+ Echo Base）と EchoS3R。このリポジトリのアプリ（フラッシュ 8 MB）
 //   stackchan  StackChan（フラッシュ 16 MB）。このリポジトリの StackChan のビルド（Kconfig の NK_BOARD_STACKCHAN。DLS-281・DLS-281）が、
 //              firmware/main/CMakeLists.txt から -DNK_BOARD_KIND="stackchan" を渡して、同じ形（NKBOARD1stackchan）で置く
+//   stopwatch  StopWatch（フラッシュ 16 MB）。StopWatch のビルド（Kconfig の NK_BOARD_STOPWATCH）が、同じく -DNK_BOARD_KIND="stopwatch" を渡して置く（NKBOARD1stopwatch）。
+//              書き込み画面（webui）は StopWatch をまだ知らない（16 MB の端末を stackchan と見る）ので、このアプリは idf.py / esptool で書く
 // USB の書き込み画面（webui/model-flasher-serial.js の readAppBoard・boardPair）が、書くアプリの先頭 4 KB からこれを読み、端末の機種と違う kind のアプリを消す前に断る
 // （例: StackChan のアプリは、起動時に M5.getBoard() が想定と違えば abort する〔board.cpp の nk_board_init〕ので、AtomS3R に書くと起動のたびに止まり、USB で書き直すまで使えない。
 // 区画表は 0x800000 までは同じ並びなので、区画の並びでは止まらない）。書くアプリにこの目印が無い（この目印が入る前のアプリ）ときは、どの機種向けか確かめられないので書かない。

@@ -26,6 +26,10 @@
 #include "listen_messages.h"
 #include "nk_tts.h"
 #include "task_stack_sizes.h"
+#include "sdkconfig.h"
+#if CONFIG_NK_BOARD_STOPWATCH
+#include "stopwatch_ui.h"   // 画面の上下の向き（nk_sw_note_accel）。StopWatch のビルドだけ
+#endif
 
 static const char *const kTag = "nk-imu";
 
@@ -424,6 +428,9 @@ static void sampler_task(void *arg)
             s.my = M5.Imu.getRawData(7);
             s.mz = M5.Imu.getRawData(8);
             s_reading.store(false);
+#if CONFIG_NK_BOARD_STOPWATCH
+            nk_sw_note_accel(s.ax, s.ay, s.az);   // 画面の上下の向き（重力）。聞き取りの間も渡す
+#endif
             ++n;
             s_seq = s_seq + 1;
 

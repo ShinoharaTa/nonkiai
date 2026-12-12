@@ -1,0 +1,11 @@
+# StopWatch（M5Stack StopWatch。SKU C152。ESP32-S3R8、フラッシュ 16 MB、Octal PSRAM 8 MB、1.75 インチ円形 AMOLED 466×466）のビルドの種類。
+# sdkconfig.defaults のあとに足す。AtomS3R の既定のビルドとは、別の SDKCONFIG と別のビルド先で分ける（同じ build / sdkconfig を使い回さない）:
+#   cd firmware
+#   idf.py -B build_stopwatch -D SDKCONFIG=sdkconfig.stopwatch -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.stopwatch" build
+#   idf.py -B build_stopwatch -D SDKCONFIG=sdkconfig.stopwatch -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.stopwatch" -p <ポート> flash
+# 変わるのは次の 2 つだけ。ほかの設定（Octal PSRAM・NimBLE・タスク WDT・D-cache の行 64 B など）は sdkconfig.defaults のまま。
+# PSRAM が AtomS3R と同じ Octal なので、合成のコアは AtomS3R と同じ経路で足りる（StackChan のビルドのようなコアのフラグは渡さない）。
+# 区画表は AtomS3R と同じ partitions.csv（前半の 8 MB だけを使う。字幕のフォントの区画は無い）。
+# ⚠️ sdkconfig.stopwatch が既にあると、そこに残る値が、この上書きより優先される。ここを変えたら sdkconfig.stopwatch を消して configure し直す。
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_NK_BOARD_STOPWATCH=y

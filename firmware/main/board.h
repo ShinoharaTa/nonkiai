@@ -3,6 +3,11 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+// CONFIG_NK_BOARD_STOPWATCH（下の nk_board_base_rotation）。ホスト試験は sdkconfig.h を持たない（未定義 = 既定のビルドの枝）ので、あるときだけ読む
+#if __has_include("sdkconfig.h")
+#include "sdkconfig.h"
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -21,12 +26,15 @@ void nk_board_init(void);
 //   EchoS3R            : 画面なし / IMU なし
 //   StackChan          : 画面あり / IMU あり（StackChan のビルド。DLS-281。実機の起動ログ 2026-12-08: display=1 imu=1、M5GFX は ILI9342E を見つけ、BMI270 は 0x69。
 //                        画面の寸法 320x240 は M5GFX の想定で、このアプリでは測っていない。字幕・顔の拡大は手順 3）
+//   StopWatch          : 画面あり（円形 466x466） / IMU あり（StopWatch のビルド。BMI270 は 0x68）
 bool nk_board_has_display(void);
 bool nk_board_has_imu(void);
 
 // つないだ機種（wire_format.h の NK_BOARD_*。DLS-280）。M5.begin() の後の M5.getBoard() から nk_board_init() の中で一度だけ決め、以後は読むだけ。
-// AtomS3R → NK_BOARD_ATOMS3R、EchoS3R（board_M5AtomVoiceS3R）→ NK_BOARD_ECHOS3R、StackChan（board_M5StackChan。DLS-281）→ NK_BOARD_STACKCHAN、それ以外は NK_BOARD_UNKNOWN。
-// nk_board_init() より前も NK_BOARD_UNKNOWN。StackChan のビルド（CONFIG_NK_BOARD_STACKCHAN）は、M5.getBoard() が StackChan でなければ nk_board_init() の中で abort する。
+// AtomS3R → NK_BOARD_ATOMS3R、EchoS3R（board_M5AtomVoiceS3R）→ NK_BOARD_ECHOS3R、StackChan（board_M5StackChan。DLS-281）→ NK_BOARD_STACKCHAN、
+// StopWatch（board_M5StopWatch）→ NK_BOARD_STOPWATCH、それ以外は NK_BOARD_UNKNOWN。
+// nk_board_init() より前も NK_BOARD_UNKNOWN。StackChan のビルド（CONFIG_NK_BOARD_STACKCHAN）は、M5.getBoard() が StackChan でなければ nk_board_init() の中で abort する
+// （StopWatch のビルド〔CONFIG_NK_BOARD_STOPWATCH〕も同じく、StopWatch でなければ abort する）。
 // BLE の STATUS 0xA5 が、購読を始めたときにこの値を 1 回送る（画面が機種で項目を出し分ける）。
 uint8_t nk_board_kind(void);
 
@@ -35,6 +43,7 @@ uint8_t nk_board_kind(void);
 //   AtomS3R + Echo Base: 外部バス SDA38 / SCL39
 //   EchoS3R            : 内部バス SDA45 / SCL0
 //   StackChan          : ES8311 は無い（-1。スピーカーは AW88298、マイクは ES7210 で、どちらも M5Unified が設定する。DLS-281）
+//   StopWatch          : 内部バス SDA47 / SCL48（タッチ・IMU・RTC・電源と同じバス。M5Unified の In_I2C がいつもこのピンなので、切り替えは起きない）
 // nk_board_init() より前は Echo Base の値を返す。
 int nk_board_codec_sda(void);
 int nk_board_codec_scl(void);
@@ -48,6 +57,18 @@ int nk_board_codec_scl(void);
 // StackChan のビルドは ES8311 が無いので、どちらも I2C に触れず false を返す（*wrote = false）。呼び出し側（voice_player.cpp の dsp_reconcile）も、その枝では呼ばない。
 bool nk_board_codec_read_reg(uint8_t reg, uint8_t *value);
 bool nk_board_codec_write_reg(uint8_t reg, uint8_t value, uint8_t *read_back, bool *wrote);
+
+// 画面の基準の向き（M5.Display.setRotation に渡す値）。AtomS3R・StackChan は今までどおり 1、StopWatch のビルドは 0（ボタン KEY A / KEY B が上）。
+// 表示スタイルの 90° 刻みの回転（display_style.h）と、StopWatch の上下の向き（stopwatch_ui.h）は、この値に足す。
+// ビルドの種類だけで決まる定数（既定のビルドと StackChan のビルドは、今までの即値 1 と同じコードになる）。
+static inline uint8_t nk_board_base_rotation(void)
+{
+#if CONFIG_NK_BOARD_STOPWATCH
+    return 0;
+#else
+    return 1;
+#endif
+}
 
 #ifdef __cplusplus
 }

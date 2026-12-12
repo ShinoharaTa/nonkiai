@@ -101,6 +101,12 @@ constexpr uint8_t kDacVolumeReg = 0x32;                  // ES8311 REG32: DAC �
 static std::atomic<uint32_t> s_dsp_req{0};               // 要求（BLE・NVS から。nk::dsp::pack_request）。0 = どちらも切
 static nk::dsp::VoiceDsp s_dsp;                          // 声の PCM に使う。EQ・リミッタの状態は nk_voice タスクだけが進める
 static uint8_t s_reg32 = nk::dsp::kDacRegMax;            // ES8311 の REG32 の今の値（Speaker.begin のたびに M5Unified が 0xFF へ戻す）
+#if CONFIG_NK_BOARD_STOPWATCH
+// StopWatch: M5Unified が Speaker.begin のたびに書く REG32 の値（+6 dB）。board.cpp が M5.Speaker の magnification を 20 にしているので、
+// 後ろの利得 m5_gain(v, 20) × dac_gain(0xCB) は、AtomS3R の旧い鎖 old_chain_gain(v, 1) = m5_gain(v, 1) × dac_gain(0xFF) と同じになる
+// （20 = 10^((0xFF − 0xCB) × 0.5 / 20)。同じ音量の値が、同じデジタルの利得になる）。
+constexpr uint8_t kStopwatchDacReg = 0xCB;
+#endif
 // s_reg32 が実際の値と確かめられているか。書いた後に読み戻せない・読み直しもできないと、レジスタは新しい値になっているかもしれず、
 // 旧い値（とそれに合わせた計画）を前提にできない。分からない間は、旧い鎖（M5 の音量 = v）・補償なし（1 倍）・リミッタの上限は
 // REG32 = 0xFF（いちばん大きい DAC 利得）でも割れない値にして、次の機会に読み直して確かめる（dsp_effective_reg）。
@@ -125,12 +131,23 @@ static int64_t s_dsp_us = 0;                             // 1 発話の DSP の�
 static int16_t *s_dsp_scratch = nullptr;                 // 永続の PCM（フィラー）を処理して渡す作業領域。最長のフィラー 1 本分
 static size_t s_dsp_scratch_cap = 0;
 
+// dsp_reconcile の「M5 のデジタルの音量だけ」の枝（StackChan・StopWatch）がログに出す注記
+#if CONFIG_NK_BOARD_STOPWATCH
+#define NK_DIGITAL_CHAIN_NOTE "StopWatch: M5 のデジタルの音量だけ。REG32 は M5Unified の固定値 0xCB"
+#else
+#define NK_DIGITAL_CHAIN_NOTE "StackChan: M5 のデジタルの音量だけ。REG32 なし"
+#endif
+
 // 利得の計算に使う REG32。確かめられていなければ、いちばん大きい DAC 利得（0xFF）を前提にする（実際の値はそれ以下なので、割れない側）。
 static uint8_t dsp_effective_reg() {
 #if CONFIG_NK_BOARD_STACKCHAN
     // DLS-281: StackChan の AW88298 に、ES8311 の REG32 のような DAC の利得は無い（M5Unified が決めた固定の設定で、音量は M5 のデジタルの音量だけ）。
     // 後ろの利得は M5 の減衰だけ（DAC の利得は 1 倍 = 0 dB の値）として数える。0xFF（+32 dB）で数えると、リミッタ入のとき上限が 1/40 に下がり、声がつぶれる。
     return nk::dsp::kDacRegUnity;
+#elif CONFIG_NK_BOARD_STOPWATCH
+    // StopWatch の ES8311 の REG32 は、M5Unified が Speaker.begin のたびに固定の 0xCB（+6 dB）を書く（M5Unified の _speaker_enabled_cb_stopwatch）。
+    // このアプリは REG32 を書き換えない（音量は StackChan と同じく M5 のデジタルの音量だけで掛ける。下の dsp_reconcile）ので、後ろの DAC の利得はいつもこの値。
+    return kStopwatchDacReg;
 #else
     return s_reg32_known ? s_reg32 : nk::dsp::kDacRegMax;
 #endif
@@ -149,6 +166,9 @@ static void dsp_refresh_live() {
     s_dsp.set_live(nk::dsp::limiter_ceiling(m5, s_spk_mag, reg), down > 1.0f || s_dsp.config().gain > 1.0f);
 #if CONFIG_NK_BOARD_STACKCHAN
     s_dsp.set_would_clip_level(0);                        // ES8311 の旧い鎖が無いので、「旧い鎖で割れる標本」は数えない
+#elif CONFIG_NK_BOARD_STOPWATCH
+    // StopWatch の鎖は、いつも「M5 の音量 = v、REG32 = 0xCB」（AtomS3R の旧い鎖と同じ利得）。後ろの利得が 1 倍を超える音量（v >= 164）で割れる標本を数える。
+    s_dsp.set_would_clip_level(down > 1.0f ? static_cast<int>(32768.0f / down) : 0);
 #else
     const float g_old = nk::dsp::old_chain_gain(v, s_spk_mag);
     s_dsp.set_would_clip_level(g_old > 1.0f ? static_cast<int>(32768.0f / g_old) : 0);
@@ -210,7 +230,8 @@ static void dsp_reconcile(bool i2c_ok, const char *why) {
     c.eq = nk::dsp::request_eq(req);
     c.eq_cut_db = nk::dsp::request_eq_cut_db(req);
     s_spk_mag = M5.Speaker.config().magnification;
-#if CONFIG_NK_BOARD_STACKCHAN
+#if CONFIG_NK_BOARD_STACKCHAN || CONFIG_NK_BOARD_STOPWATCH
+    // StopWatch のビルドもこの枝（ES8311 はあるが、REG32 は M5Unified の固定値のまま触らない。dsp_effective_reg の説明）。以下は StackChan の説明。
     // DLS-281: StackChan の AW88298 は M5Unified が初期化する（nonkiai-stackchan-dev の voice_player.cpp の dsp_reconcile と同じ組み立て）。ES8311 の REG32 は無いので、
     // I2C は使わない（i2c_ok は見ない）。音量は M5 のデジタルの音量（M5.Speaker.setVolume）だけで掛け、論理音量 v をそのまま M5 の音量にする（M5 の音量 = v。
     // Speaker.begin / end をまたいでも変わらないので、スピーカーが止まっている間も同じ）。ソフトの利得は足さない（リミッタ・EQ は設定どおり PCM に掛かる）。
@@ -228,7 +249,7 @@ static void dsp_reconcile(bool i2c_ok, const char *why) {
     dsp_refresh_live();
     s_dsp_guard.store(c.limiter);
     if (c.limiter || c.eq || m5_before != m5_after) {
-        ESP_LOGI(kTag, "[DSP] %s: 音量=%u M5 の音量=%u -> %u（StackChan: M5 のデジタルの音量だけ。REG32 なし）リミッタ=%s EQ=%s（5 kHz を -%u dB）%s",
+        ESP_LOGI(kTag, "[DSP] %s: 音量=%u M5 の音量=%u -> %u（" NK_DIGITAL_CHAIN_NOTE "）リミッタ=%s EQ=%s（5 kHz を -%u dB）%s",
                  why, (unsigned)commit.applied, (unsigned)m5_before, (unsigned)m5_after, c.limiter ? "入" : "切", c.eq ? "入" : "切", (unsigned)c.eq_cut_db,
                  commit.pending >= 0 ? " ※音量の引き上げは次の機会に取り込む" : "");
     }
@@ -2063,7 +2084,7 @@ bool voice_player_sing_stop(void) {
     return true;
 }
 
-#if CONFIG_NK_BOARD_STACKCHAN
+#if CONFIG_NK_BOARD_STACKCHAN || CONFIG_NK_BOARD_STOPWATCH
 bool voice_player_speech_stop(void) {
     {
         VoiceAudioGuard guard;   // voice_player_stop も同じロックを取るので、判定の後に手放す
