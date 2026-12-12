@@ -195,7 +195,7 @@ static bool configure_codec()
 }
 
 #if CONFIG_NK_BOARD_STOPWATCH
-// StopWatch: マイクの感度（configure_codec の PGA）を合わせるための目安。待受の間、5 秒ごとに、その間の入力の実効値と最大値を dBFS で 1 行出す。
+// StopWatch: マイクの感度（configure_codec の PGA）を合わせるための目安。待受の間、30 秒ごとに、その間の入力の実効値と最大値を dBFS で 1 行出す。
 // 数えるのは read_pcm（nonkikws の pump のタスク。スタックが小さいので、ここでは足すだけ）、出すのは待受のタスク（standby_service）。
 std::atomic<uint64_t> s_mic_sum_sq{0};
 std::atomic<uint32_t> s_mic_count{0}, s_mic_peak{0};
@@ -218,7 +218,7 @@ static void mic_level_note(const int16_t *samples, size_t count)
 
 static void mic_level_log(int64_t now_us)
 {
-    if (now_us - s_mic_log_us < 5000000) return;
+    if (now_us - s_mic_log_us < 30000000) return;
     s_mic_log_us = now_us;
     const uint64_t sum = s_mic_sum_sq.exchange(0);
     const uint32_t n = s_mic_count.exchange(0), peak = s_mic_peak.exchange(0);
