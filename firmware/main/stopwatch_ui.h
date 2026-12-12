@@ -1,15 +1,19 @@
 #pragma once
 
-// StopWatch のビルド（Kconfig の NK_BOARD_STOPWATCH）だけが持つ: 画面の上下の向き（重力に合わせて 0° / 180°）と、ミュート。
+// StopWatch のビルド（Kconfig の NK_BOARD_STOPWATCH）だけが持つ: 画面の向き（重力に合わせて連続の角度）、ミュート、円形の画面の印と起動画面。
 // AtomS3R・EchoS3R の既定のビルドと StackChan のビルドは、このファイルの中身も stopwatch_ui.cpp も入れない
 // （宣言も CONFIG_NK_BOARD_STOPWATCH の中だけ。呼び出し側も同じ条件の中だけ）。
 //
-// 上下の向き: StopWatch は、手に持つとボタン（KEY A / KEY B）が上、ストラップで首や鞄から下げるとボタンが下になる。
-//   加速度（BMI270 の生値）の画面の縦の成分を見て、下げた向きのときだけ画面を 180° 回す。平らに置いたとき・横向きのときは、直前の向きのまま。
-//   しきい値は ±0.40 g（水平から約 24°）で、反対側のしきい値を 0.5 秒続けて超えたときだけ切り替える（揺れや一瞬の傾きでは切り替えない）。
+// 画面の向き: StopWatch は、手に持つとボタン（KEY A / KEY B）が上、ストラップで首や鞄から下げるとボタンが下になり、その間の傾きもとる。
+//   画面の回転（setRotation の 90° 刻み）は固定し、顔・オーブ・印を画面の中心のまわりに回して、どの傾きでも重力に対して正立させる。
+//   加速度（BMI270 の生値）の画面の面内の成分から角度を求め、低域通過・不感帯（±12°）・ヒステリシスを入れる。平らに置いたとき（面内の成分が小さい）は、
+//   直前の角度のまま。角度が変わるときは、表示の角度を目標へ数フレームかけて寄せる（滑らかに回る）。数値は stopwatch_ui.cpp の先頭。
+//   表示スタイルの 90° 刻み（Face90 / 180 / 270。display_style.h）は、この角度に足す。起動画面は文字なので、最寄りの 90° 刻みで出す。
 // ミュート: KEY B の短押しで切り替える。M5.Speaker のチャンネルの音量を 0 にするだけで、音量の設定（NVS の vol・「上」「下」の聞きとり）には触らない。
 //   聞きとり・合成・口の動きはそのまま続き、音だけが出ない。状態は NVS（名前空間 nk_sw、キー mute）に保存し、再起動の後も続く
-//   （起動のあいさつを必ず話すファームなので、静かな場所で再起動しても鳴らないように）。ミュートの間は、画面の下に印を出す。
+//   （起動のあいさつを必ず話すファームなので、静かな場所で再起動しても鳴らないように）。ミュートの間は、顔の下（縁の近く）に印を出す。
+// 聞いている印: 顔の表示スタイルで聞きとっている間（合図音「ピポ」の後、録って判定している間）、顔の左右の縁に緑の弧（耳）を出す。
+//   ミュートの間は合図音が聞こえないので、画面で分かるように。オーブの表示スタイルは、オーブの色（緑）がその印。
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -23,16 +27,37 @@ extern "C" {
 #endif
 
 // nk_board_init() の直後（IMU のサンプラが動き出す前）に 1 回呼ぶ。
-// 加速度を 1 回読んで起動画面の向きを決め、NVS のミュートを読んで効かせる（nvs_flash_init() が済んでいること）。
+// 加速度を 1 回読んで最初の角度（起動画面の向き）を決め、NVS のミュートを読んで効かせる（nvs_flash_init() が済んでいること）。
 void nk_sw_init(void);
 
-// ---- 上下の向き ----
+// ---- 画面の向き ----
 // サンプラ（imu_sampler.cpp）が加速度の生値を読むたびに渡す（±8 g、4096 LSB/g）。atomic に置くだけなので、どのタスクから呼んでもよい。
 void nk_sw_note_accel(int16_t ax, int16_t ay, int16_t az);
-// main のループが周期（50 ms）ごとに呼ぶ。向きを切り替えたら true。新しいサンプルが来ていない間（発話・合図音で IMU を止めている間）は、向きを保つ。
-bool nk_sw_orientation_step(uint32_t now_ms);
-// 画面を 180° 回すか（首・鞄から下げた向き = KEY A / KEY B が下）。
-bool nk_sw_flipped(void);
+// main のループが周期（50 ms）ごとに呼ぶ。quarter は表示スタイルの 90° 刻み（0〜3。オーブは 0）。
+// 表示の角度（nk_sw_view_angle）が前の呼び出しから変わったら true（呼び手は全体を描き直す）。
+// 新しいサンプルが来ていない間（発話・合図音で IMU を止めている間）は、目標の角度を保つ（寄せている途中なら、寄せ終わるまでは動く）。
+bool nk_sw_orientation_step(uint32_t now_ms, uint8_t quarter);
+// 表示の角度（度、0〜360。画面の中心のまわりに時計回り）。顔・オーブ・印は、この角度で回して描く。
+float nk_sw_view_angle(void);
+// 起動画面の 90° 刻み（0〜3。setRotation の基準に足す）。nk_sw_init で読んだ角度の最寄り。
+uint8_t nk_sw_boot_quarter(void);
+
+// ---- 描画（main のループ・draw_face から。main タスクだけ）----
+// 1 周期の描画の前後に呼ぶ。force（角度が変わった・表示を切り替えた）なら、全体を 1 回の転送にまとめ、その時間を数える。
+// face: 顔の表示スタイルか（時間を「全体の描き直し」として数えるのは顔のときだけ。オーブは [ORB] が数える）。
+// end は、10 秒ごとに描画の時間（[FACE] eye / mouth / full / mark の frames・avg・max）をログに出す。
+void nk_sw_frame_begin(bool force, bool face);
+void nk_sw_frame_end(void);
+// ミュート・音が出る印と、聞いている印（耳）を描く。顔・オーブを描いた後に呼ぶ。
+// force: 画面を消した直後（描き直す）。状態が変わっていなければ何もしない。
+// face: 顔の表示スタイル（耳は顔のときだけ）。listening / speaking: nk::orb_state と同じ決め方（話しているが優先）。
+void nk_sw_draw_overlay(uint32_t now_ms, bool force, bool face, bool listening, bool speaking);
+
+// ---- 起動画面 ----
+// main.cpp の nk_boot_progress / nk_boot_voice_name から（ログと時間の計上は呼び手）。pct は 0〜100 に丸めてあること。
+// 初めての呼び出しで画面の向き（nk_sw_boot_quarter）を決めて消す。縁の輪で進み具合、中央に文字。
+void nk_sw_boot_progress(const char *label, int pct);
+void nk_sw_boot_voice_name(const char *text);
 
 // ---- ミュート ----
 bool nk_sw_muted(void);
@@ -40,12 +65,15 @@ bool nk_sw_muted(void);
 bool nk_sw_toggle_mute(void);
 // save = false なら NVS に書かない（シリアルの mute 0 / mute 1 の試験用）。
 void nk_sw_set_mute(bool muted, bool save);
-// ミュートの印を、今の画面の向きの下端に描く。main のループが、顔・オーブを描いた後に呼ぶ。
-// force: 画面を消した直後（描き直す）。状態が変わっていなければ何もしない。ミュートを解いた直後は、音が出る印を 1.5 秒だけ出して消す。
-void nk_sw_draw_overlay(uint32_t now_ms, bool force);
 
 #ifdef __cplusplus
 }
+
+namespace m5gfx { class M5Canvas; }
+// draw_face の目・口のスプライト（1 ビット）を、回す前の画面の左上 (x, y) の位置から、表示の角度だけ画面の中心のまわりに回して送る。
+// force でなければ、この部分だけを 1 回の転送で送り、t0（描き始め。esp_timer の us）からの時間を目（eyes）・口として数える。
+// force のときは nk_sw_frame_begin が転送を 1 回にまとめる。
+void nk_sw_push_face_part(m5gfx::M5Canvas *canvas, int x, int y, bool eyes, bool force, int64_t t0);
 #endif
 
 #endif  // CONFIG_NK_BOARD_STOPWATCH

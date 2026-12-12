@@ -226,8 +226,11 @@ static void mic_level_log(int64_t now_us)
     const double rms = std::sqrt(static_cast<double>(sum) / n);
     const int rms_db10 = static_cast<int>(std::lround(200.0 * std::log10((rms < 1.0 ? 1.0 : rms) / 32768.0)));
     const int peak_db10 = static_cast<int>(std::lround(200.0 * std::log10((peak < 1 ? 1.0 : static_cast<double>(peak)) / 32768.0)));
-    ESP_LOGI(kTag, "[MIC] %u ms: rms %d.%d dBFS peak %d.%d dBFS%s", static_cast<unsigned>(n * 1000ULL / kSampleRate),
-             rms_db10 / 10, -rms_db10 % 10, peak_db10 / 10, -peak_db10 % 10, peak >= 32767 ? " ※割れている" : "");
+    // 0 dBFS 以下の値を 0.1 dB 刻みで出す（-0.9〜-0.1 でも符号が落ちないよう、符号と絶対値を分ける）
+    const int rms_abs = rms_db10 < 0 ? -rms_db10 : rms_db10, peak_abs = peak_db10 < 0 ? -peak_db10 : peak_db10;
+    ESP_LOGI(kTag, "[MIC] %u ms: rms %s%d.%d dBFS peak %s%d.%d dBFS%s", static_cast<unsigned>(n * 1000ULL / kSampleRate),
+             rms_db10 < 0 ? "-" : "", rms_abs / 10, rms_abs % 10, peak_db10 < 0 ? "-" : "", peak_abs / 10, peak_abs % 10,
+             peak >= 32767 ? " ※割れている" : "");
 }
 #endif
 

@@ -59,7 +59,8 @@ bool nk_board_codec_read_reg(uint8_t reg, uint8_t *value);
 bool nk_board_codec_write_reg(uint8_t reg, uint8_t value, uint8_t *read_back, bool *wrote);
 
 // 画面の基準の向き（M5.Display.setRotation に渡す値）。AtomS3R・StackChan は今までどおり 1、StopWatch のビルドは 0（ボタン KEY A / KEY B が上）。
-// 表示スタイルの 90° 刻みの回転（display_style.h）と、StopWatch の上下の向き（stopwatch_ui.h）は、この値に足す。
+// AtomS3R・StackChan は、表示スタイルの 90° 刻みの回転（display_style.h）をこの値に足す。StopWatch は、顔を出した後は画面の回転をこの値に固定し、
+// 本体の傾きに合わせて絵のほうを回す（stopwatch_ui.h）。起動画面だけ、起動時の傾きの最寄りの 90° 刻みをこの値に足す。
 // ビルドの種類だけで決まる定数（既定のビルドと StackChan のビルドは、今までの即値 1 と同じコードになる）。
 static inline uint8_t nk_board_base_rotation(void)
 {

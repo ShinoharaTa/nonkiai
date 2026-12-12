@@ -34,7 +34,10 @@ static uint8_t board_kind_of(m5::board_t board)
         case m5::board_t::board_M5AtomS3R:      return NK_BOARD_ATOMS3R;
         case m5::board_t::board_M5AtomVoiceS3R: return NK_BOARD_ECHOS3R;
         case m5::board_t::board_M5StackChan:    return NK_BOARD_STACKCHAN;
+#if CONFIG_NK_BOARD_STOPWATCH
+        // StopWatch を決めるのは StopWatch のビルドだけ（ほかのビルドは StopWatch では動かないので、今までどおり不明のまま。既定のビルドのコードを変えない）
         case m5::board_t::board_M5StopWatch:    return NK_BOARD_STOPWATCH;
+#endif
         default:                                return NK_BOARD_UNKNOWN;
     }
 }

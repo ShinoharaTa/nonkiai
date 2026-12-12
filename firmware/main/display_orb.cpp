@@ -8,6 +8,9 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "sdkconfig.h"
+#if CONFIG_NK_BOARD_STOPWATCH
+#include "stopwatch_ui.h"   // 表示の角度（nk_sw_view_angle）。StopWatch のビルドだけ
+#endif
 
 namespace {
 M5Canvas canvas(&M5.Display);
@@ -130,9 +133,31 @@ bool nk_display_orb_draw(uint32_t now_ms, bool asleep, bool happy, bool mouth_op
         }
     }
 #if CONFIG_NK_BOARD_STOPWATCH
-    // StopWatch（466×466 の円形）: 128×128 の絵を 2 倍にして、画面の中央に出す（左上に等倍で出すと、円の外に欠ける）。
-    canvas.setPivot(64.0f, 64.0f);
-    canvas.pushRotateZoom(M5.Display.width() * 0.5f, M5.Display.height() * 0.5f, 0.0f, 2.0f, 2.0f);
+    // StopWatch（466×466 の円形）: 128×128 の絵を円（半径 64）で切り抜き、2.25 倍（直径 288）にして、本体の傾きの角度で回して画面の中央に出す。
+    // 円の外は黒（0）にして、送るときに透明として飛ばす（回しても描く範囲が変わらないので、前の角度の四隅が残らない。円の外のミュートの印も消さない）。
+    // 2.25 倍の円の面積（約 6.5 万画素）は、前の 2 倍の四角（256×256）とほぼ同じ（回して写す手間を増やさない）。
+    {
+        static uint8_t inside_from[64];   // 上半分の行ごとの、円の中に入る最初の x（下半分は上下対称）
+        static bool mask_ready = false;
+        if (!mask_ready) {
+            mask_ready = true;
+            for (int y = 0; y < 64; ++y) {
+                const float dy = y + 0.5f - 64.0f;
+                const float half = std::sqrt(64.0f * 64.0f - dy * dy);   // |dy| は 63.5 まで
+                int from = static_cast<int>(std::ceil(64.0f - half - 0.5f));
+                inside_from[y] = static_cast<uint8_t>(from < 0 ? 0 : (from > 64 ? 64 : from));
+            }
+        }
+        uint16_t *pixels = static_cast<uint16_t *>(canvas.getBuffer());
+        for (int y = 0; y < 128; ++y) {
+            const int from = inside_from[y < 64 ? y : 127 - y];
+            uint16_t *row = pixels + y * 128;
+            for (int x = 0; x < from; ++x) { row[x] = 0; row[127 - x] = 0; }
+        }
+    }
+    constexpr float kZoom = 2.25f;
+    canvas.setPivot(63.5f, 63.5f);
+    canvas.pushRotateZoom(M5.Display.width() * 0.5f - 0.5f, M5.Display.height() * 0.5f - 0.5f, nk_sw_view_angle(), kZoom, kZoom, TFT_BLACK);
 #else
     canvas.pushSprite(0,0);
 #endif

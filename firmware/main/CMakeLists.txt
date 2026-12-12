@@ -5,7 +5,7 @@ if(CONFIG_NK_BOARD_STACKCHAN)
     list(APPEND NK_STACKCHAN_ONLY_SRCS "subtitle.cpp" "stackchan_head.cpp")
 endif()
 
-# StopWatch のビルド（Kconfig の NK_BOARD_STOPWATCH）だけが持つ機能のソース: 画面の上下の向き（重力に合わせて 0° / 180°）とミュート（stopwatch_ui.cpp）。
+# StopWatch のビルド（Kconfig の NK_BOARD_STOPWATCH）だけが持つ機能のソース: 画面の向き（本体の傾きに合わせて絵を回す）・ミュート・円形の画面の印と起動画面（stopwatch_ui.cpp）。
 # ほかのビルドはソースごと入れない（呼び出し側も `#if CONFIG_NK_BOARD_STOPWATCH` の中だけ）。
 set(NK_STOPWATCH_ONLY_SRCS "")
 if(CONFIG_NK_BOARD_STOPWATCH)
