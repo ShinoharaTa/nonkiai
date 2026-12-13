@@ -28,7 +28,8 @@
 #include "task_stack_sizes.h"
 #include "sdkconfig.h"
 #if CONFIG_NK_BOARD_STOPWATCH
-#include "stopwatch_ui.h"   // 画面の向き（nk_sw_note_accel）。StopWatch のビルドだけ
+#include "stopwatch_ui.h"         // 画面の向き（nk_sw_note_accel）・驚きの声の試し（nk_sw_take_surprise_request）。StopWatch のビルドだけ
+#include "stopwatch_surprise.h"   // 強い G・転がりの検出と、驚きの声。同上
 #endif
 
 static const char *const kTag = "nk-imu";
@@ -308,6 +309,50 @@ bool nk_imu_init(void)
     return true;
 }
 
+#if CONFIG_NK_BOARD_STOPWATCH
+// StopWatch: 動きの認識（たたく・うなずく・揺らす・寝かしつけ…）の代わりに、強い G と転がりだけを見て、驚きの声を話す（stopwatch_surprise.h）。
+// 呼ぶのはサンプラのタスクだけ。発話は、動作の発話と同じ追跡つきの道（s_speech_pending）で、話し終わるまでサンプラは読み出しを止める。
+// 起動語の判定の最中（0.3〜1 秒。nk_imu_is_suspended）は読み出しが止まるので、その間の動きは見えない（続いていれば、再開の後に当たる）。
+static nk::SurpriseDetector s_surprise;
+static int s_surprise_previous = -1;         // 直前に話した文（続けて同じ文にしない）
+static int64_t s_surprise_not_before_us = 0; // 驚いた後、これより前は当たっても話さない
+static bool s_surprise_spoke = false;        // 驚きの声を話している（読み出しの再開で、上の時刻を決める）
+static int64_t s_surprise_peaks_us = 0;
+static constexpr int64_t kSurpriseGapUs = 1500000;   // 話し終えてから、次に驚くまでの間
+
+static void surprise_step(const nk_sample_t &s)
+{
+    const int64_t now_us = esp_timer_get_time();
+    const nk::Surprise hit = s_surprise.update(s.ax, s.ay, s.az, s.gx, s.gy, s.gz, 1.0f / (float)s_odr_hz);
+    const bool test = nk_sw_take_surprise_request();   // シリアルの surprise（当たったのと同じ道を通す）
+    if (now_us - s_surprise_peaks_us >= 2000000) {
+        // 基準に届かなかった動きの大きさ（基準を合わせるための目安。静かな間は出さない）
+        s_surprise_peaks_us = now_us;
+        float g = 0.0f, turn = 0.0f;
+        s_surprise.take_peaks(&g, &turn);
+        if (hit == nk::Surprise::None && (g >= 1.8f || turn >= 150.0f))
+            ESP_LOGI(kTag, "[SURPRISE] 届かず: 最大 %.1f g（基準 %.1f g）・回転 %.0f°（基準 %.0f°）", (double)g,
+                     (double)nk::SurpriseDetector::kShockG, (double)turn, (double)nk::SurpriseDetector::kTurnDeg);
+    }
+    if (hit == nk::Surprise::None && !test) return;
+    if (!test && now_us < s_surprise_not_before_us) return;
+    s_surprise_previous = nk::surprise_choose(esp_random(), s_surprise_previous);
+    const char *text = nk::surprise_text(s_surprise_previous, nk_tts_lang_en());
+    const bool accepted = voice_player_say_tracked(text, true);   // exact: 相づちを前に付けない
+    const bool real = hit != nk::Surprise::None;
+    ESP_LOGI(kTag, "[SURPRISE] %s（%.1f g・回転 %.0f°）-> 「%s」%s",
+             hit == nk::Surprise::Shock ? "強い G" : hit == nk::Surprise::Tumble ? "転がり" : "試し",
+             real ? (double)s_surprise.hit_g() : 0.0, real ? (double)s_surprise.hit_turn_deg() : 0.0, text, accepted ? "" : "（話せなかった）");
+    // 動作のイベントではないので、動作の通知（0x87）は送らない。話した文だけ、今までの通知（0x89）で画面へ知らせる。
+    s_speech_event = NK_MOTION_NONE;
+    s_speech_seq = s_seq;
+    nk_ble_notify_motion_speech(static_cast<uint8_t>(NK_MOTION_NONE), s_seq, text, accepted);
+    s_speech_pending = accepted;
+    s_surprise_spoke = accepted;
+    if (!accepted) s_surprise_not_before_us = now_us + kSurpriseGapUs;
+}
+#endif
+
 static void sampler_task(void *arg)
 {
     (void)arg;
@@ -320,6 +365,9 @@ static void sampler_task(void *arg)
     int64_t pkt_open_us = 0;
     int64_t diagnostic_us = 0;
     int64_t posture_notify_us = 0;
+#if CONFIG_NK_BOARD_STOPWATCH
+    (void)diagnostic_us; (void)posture_notify_us;   // 動きの認識（StopWatch は外す。下）だけが使う
+#endif
 
     s_detector.set_interaction_mode(false);
     s_detector.set_tap_filter(suppress_button_tap, nullptr);
@@ -374,6 +422,14 @@ static void sampler_task(void *arg)
 
         if (input_paused) {
             if (!sensorless) s_detector.discard_input();
+#if CONFIG_NK_BOARD_STOPWATCH
+            // 途切れる前の量を持ち越さない。驚きの声を話し終えた後なら、次に驚くまで間を空ける
+            s_surprise.reset();
+            if (s_surprise_spoke) {
+                s_surprise_spoke = false;
+                s_surprise_not_before_us = interaction_now + kSurpriseGapUs;
+            }
+#endif
             input_paused = false;
         }
 
@@ -436,6 +492,12 @@ static void sampler_task(void *arg)
 
             // During microphone capture retain raw BLE samples, but suppress
             // gesture/shadow actions until the entire listen/reply finishes.
+#if CONFIG_NK_BOARD_STOPWATCH
+            // StopWatch は動きを認識しない: 首や鞄から下げて持ち歩くので、たたく・揺らすの検出は歩くだけで働いてしまう。
+            // 検出器（s_detector）と影の評価にサンプルを渡さないので、動作のイベント・眠り・姿勢の通知は出ない（聞きとりは KEY A と起動語で始める）。
+            // 生値の配信（下）は今までどおり。聞きとりの間は、驚きも見ない。
+            if (!s_listen_pending) surprise_step(s);
+#else
             if (!s_listen_pending) {
                 nk::GestureSvmSample shadow_sample = {
                     s.ax, s.ay, s.az, s.gx, s.gy, s.gz,
@@ -509,6 +571,7 @@ static void sampler_task(void *arg)
                     nk_ble_notify_status_detector_state();
                 }
             }
+#endif  // CONFIG_NK_BOARD_STOPWATCH（動きの認識は StopWatch 以外）
         } else {
             s_reading.store(false);
         }

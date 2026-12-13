@@ -6,17 +6,6 @@
 #include "esp_log.h"
 #endif
 
-// 姿勢（寝姿勢が 5 秒続く）で眠るか。StopWatch のビルド（Kconfig の NK_BOARD_STOPWATCH）だけ 0（理由は update() の中）。
-// ホスト試験は sdkconfig.h を持たない（未定義 = 既定のビルドの枝 = 1）ので、あるときだけ読む。
-#if __has_include("sdkconfig.h")
-#include "sdkconfig.h"
-#endif
-#if CONFIG_NK_BOARD_STOPWATCH
-#define NK_MOTION_POSTURE_SLEEP 0
-#else
-#define NK_MOTION_POSTURE_SLEEP 1
-#endif
-
 namespace {
 constexpr float kPi = 3.14159265358979323846f;
 constexpr float kRadToDeg = 180.0f / kPi;
@@ -397,9 +386,7 @@ nk_motion_event_t MotionDetector::update(int16_t ax, int16_t ay, int16_t az,
 
     // A continuous five-second lying posture enters sleep without requiring
     // a rocking gesture. Quiz mode remains isolated from product sleep state.
-    // StopWatch のビルドは、姿勢では眠らない（NK_MOTION_POSTURE_SLEEP = 0）: 正立の基準は起動時の姿勢で、StopWatch は机に平らに置いて起動し、そのあと
-    // 首や鞄から下げる（基準から 90°）・手に持って見る（180°）使い方をする。眠ると起動語の待受が止まるので、下げた途端に呼びかけに答えなくなる。
-    if (NK_MOTION_POSTURE_SLEEP && !is_rocked_ && !quiz_mode_) {
+    if (!is_rocked_ && !quiz_mode_) {
         if (angle_from_upright >= 60.0f) {
             ++lying_sample_count_;
             if (lying_sample_count_ >= seconds_to_samples(5.0f, sample_period_s_)) {

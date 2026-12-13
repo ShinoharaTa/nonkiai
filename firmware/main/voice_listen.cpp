@@ -31,6 +31,9 @@
 #include "song_store.h"
 #include "voice_player.h"
 #include "task_stack_sizes.h"
+#if CONFIG_NK_BOARD_STOPWATCH
+#include "stopwatch_ui.h"   // マイクミュート（nk_sw_mic_muted）。StopWatch のビルドだけ
+#endif
 
 // DLS-222: 返事の領域は、声の合成に渡せる文の上限を超えない（超えると天気の文が話されない）。画面へ知らせる文（BLE の 0x89）の上限は
 // 声の合成の上限と同じであることを ble_stream.cpp が確かめる。
@@ -796,6 +799,14 @@ static void standby_service()
         : voice_player_speech_waiting() ? "speech"
         : !nk_imu_standby_wanted() ? "sleep-or-quiz"
         : (s_pcm_error.load() || s_result_overflow.load()) ? "pcm-error" : nullptr;
+#if CONFIG_NK_BOARD_STOPWATCH
+    // マイクミュート（KEY B）: 待受をやめてマイクを閉じる。ちょうど起動語を受理していても、聞きとりは始めない。
+    // KEY A の聞きとりの要求（s_yield の "tap"）と重なったときは、どちらでも待受を出るので、理由はそのまま。
+    if (nk_sw_mic_muted() && !s_yield.load()) {
+        s_sb.wake_seen = false;
+        reason = "mic-mute";
+    }
+#endif
     if (!reason) {
         if (now - s_sb.stats_us >= 30000000) {
             s_sb.stats_us = now;
@@ -834,6 +845,9 @@ static void standby_step()
     if (state != ListenState::Idle || esp_timer_get_time() < s_sb.not_before_us) return;
     if (!nk_imu_standby_wanted() || nk_imu_interaction_busy() || nk_imu_is_suspended()
         || voice_player_speech_waiting()) return;
+#if CONFIG_NK_BOARD_STOPWATCH
+    if (nk_sw_mic_muted()) return;   // マイクミュートの間は、待受に入らない（マイクを開かない）
+#endif
     standby_enter();
 }
 
@@ -959,6 +973,9 @@ const char *nk_voice_listen_state(void) {
 const char *nk_voice_listen_block_reason(void) {
     if (!s_ready.load()) return "not-ready";
     if (s_state.load() != ListenState::Idle) return "";
+#if CONFIG_NK_BOARD_STOPWATCH
+    if (nk_sw_mic_muted()) return "mic-mute";
+#endif
     if (!nk_imu_standby_wanted()) return "sleep-or-quiz";
     if (voice_player_speech_waiting() || voice_player_is_playing()) return "speech";
     if (nk_imu_interaction_busy()) return "interaction";

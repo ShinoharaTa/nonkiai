@@ -12,7 +12,7 @@ This repository is a snapshot synced from the development repository. It does no
 
 ## Changelog
 
-- 2026-12-13 [StopWatch support](guide/features.en.md#stopwatch): the same repository builds and flashes for the M5Stack StopWatch too. The screen rotates to follow the tilt of the device, and the blue button mutes it
+- 2026-12-13 [StopWatch support](guide/features.en.md#stopwatch): the same repository builds and flashes for the M5Stack StopWatch too. The screen rotates to follow the tilt of the device, the yellow button starts a conversation and the blue button mutes the microphone. Shake or roll it hard and it reacts with surprise
 - 2026-12-11 [Tells a story when you say "ohanashi"](#story): in plush mode, say "ohanashi" (story) and it tells a short story (for now, three short placeholder folk tales until the real stories are ready; Japanese and English). You can try them from the settings page without speaking. The bundled recognition model (Nonki-chan) now has 21 outputs, including "ohanashi"
 - 2026-12-11 [Change speaking speed and pitch inside a sentence](guide/features.en.md#voicecmd): write a marker such as `###FH` at the start of a sentence (or after 「。」) and that utterance is spoken faster and higher (or slower and lower)
 - 2026-12-11 [StackChan microphone sensitivity](guide/features.en.md#stackchan): the StackChan listening microphone sensitivity can be set in 7 steps from the settings page (default +14 dB)

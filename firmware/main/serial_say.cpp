@@ -19,7 +19,7 @@
 #include "nk_event_core.h"
 #include "sdkconfig.h"
 #if CONFIG_NK_BOARD_STOPWATCH
-#include "stopwatch_ui.h"   // mute のコマンド。StopWatch のビルドだけ
+#include "stopwatch_ui.h"   // micmute・talk・surprise のコマンド。StopWatch のビルドだけ
 #endif
 
 namespace {
@@ -38,7 +38,8 @@ void usage() {
           "stop で話している発話を止める。"
 #endif
 #if CONFIG_NK_BOARD_STOPWATCH
-          "mute で今のミュートの状態、mute 0 / mute 1 で切り替え（保存はしない）、mute 0 save / mute 1 save で切り替えて NVS に保存する（KEY B の短押しと同じ）。"
+          "micmute で今のマイクミュートの状態、micmute 0 / micmute 1 で切り替え（保存はしない）、micmute 0 save / micmute 1 save で切り替えて NVS に保存する（KEY B の短押しと同じ）。"
+          "talk で対話を始める（KEY A の短押しと同じ）。surprise で驚きの声を 1 回話す（強い G・転がりが当たったのと同じ道）。"
 #endif
           );
 }
@@ -102,21 +103,43 @@ bool handle_stop(const char *line) {
 #endif
 
 #if CONFIG_NK_BOARD_STOPWATCH
-// mute / mute 0 / mute 1 / mute 0 save / mute 1 save: ミュートの状態を出す・切り替える（KEY B を押さずに試すための入口）。StopWatch のビルドだけ
-bool handle_mute(const char *line) {
+// StopWatch のビルドだけ（ボタンを押さず・振らずに試すための入口）:
+//   micmute / micmute 0 / micmute 1 / micmute 0 save / micmute 1 save  マイクミュートの状態を出す・切り替える（save で NVS に保存。KEY B の短押しと同じ）
+//   talk      対話を始める（KEY A の短押しと同じ。main のループが聞きとりを頼む）
+//   surprise  驚きの声を 1 回話す（強い G・転がりが当たったのと同じ道。サンプラが話す）
+// 語の後ろが空白か行の終わりのときだけ、その語として受ける（同じ文字で始まる別の語は受けない）。受けたら、語の後ろ（空白を飛ばした位置）を返す。
+const char *match_word(const char *line, const char *word) {
     while (*line == ' ' || *line == '\t') ++line;
-    if (std::strncmp(line, "mute", 4) != 0) return false;
-    const char *p = line + 4;
-    if (*p != '\0' && *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n') return false;   // mute で始まる別の語
+    const size_t n = std::strlen(word);
+    if (std::strncmp(line, word, n) != 0) return nullptr;
+    const char *p = line + n;
+    if (*p != '\0' && *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n') return nullptr;
     while (*p == ' ' || *p == '\t') ++p;
-    if (*p == '0' || *p == '1') {
-        const bool muted = *p == '1';
-        ++p;
-        while (*p == ' ' || *p == '\t') ++p;
-        nk_sw_set_mute(muted, std::strncmp(p, "save", 4) == 0);
+    return p;
+}
+
+bool handle_stopwatch(const char *line) {
+    if (const char *p = match_word(line, "micmute")) {
+        if (*p == '0' || *p == '1') {
+            const bool muted = *p == '1';
+            ++p;
+            while (*p == ' ' || *p == '\t') ++p;
+            nk_sw_set_mic_mute(muted, std::strncmp(p, "save", 4) == 0);
+        }
+        ESP_LOGI(kTag, "[MICMUTE] micmute=%d", (int)nk_sw_mic_muted());
+        return true;
     }
-    ESP_LOGI(kTag, "[MUTE] mute=%d", (int)nk_sw_muted());
-    return true;
+    if (match_word(line, "talk")) {
+        nk_sw_request_talk();
+        ESP_LOGI(kTag, "[TALK] 対話を始める（KEY A の短押しと同じ）");
+        return true;
+    }
+    if (match_word(line, "surprise")) {
+        nk_sw_request_surprise();
+        ESP_LOGI(kTag, "[SURPRISE] 驚きの声を頼んだ");
+        return true;
+    }
+    return false;
 }
 #endif
 
@@ -125,7 +148,7 @@ void handle(char *line) {
     if (handle_stop(line)) return;
 #endif
 #if CONFIG_NK_BOARD_STOPWATCH
-    if (handle_mute(line)) return;
+    if (handle_stopwatch(line)) return;
 #endif
     if (handle_song(line)) return;
     const nk::SayCmd cmd = nk::parse_say_line(line);

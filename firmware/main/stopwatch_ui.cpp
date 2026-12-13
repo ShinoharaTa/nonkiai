@@ -70,7 +70,7 @@ bool gravity_angle(float ax, float ay, float az, float *plane, float *deg)
 
 // ---- 描画の時間 ----
 // [ORB] と同じ形で、10 秒ごとに出す。eye / mouth は目・口だけが変わった周期（描く・回して送る・転送）、
-// full は角度が変わった・表示を切り替えたときの全体の描き直し（顔と印。1 回の転送）、mark は印（ミュート・耳）だけの描き直し。
+// full は角度が変わった・表示を切り替えたときの全体の描き直し（顔と印。1 回の転送）、mark は印（マイクミュート・耳）だけの描き直し。
 enum Stat : uint8_t { kStatEye, kStatMouth, kStatFull, kStatMark, kStatCount };
 constexpr const char *kStatName[kStatCount] = {"eye", "mouth", "full", "mark"};
 struct Timing { uint32_t frames, max_us; uint64_t total_us; };
@@ -100,25 +100,22 @@ void push_rotated(LGFX_Sprite &sprite, float ux, float uy)
     sprite.pushRotateZoom(&d, px - 0.5f, py - 0.5f, s_view, 1.0f, 1.0f);
 }
 
-// ---- ミュート ----
+// ---- マイクミュート ----
+// 状態を持つだけ。効かせるのは起動語の待受（voice_listen.cpp の standby_step / standby_service が nk_sw_mic_muted を見る）。
 constexpr char kNvsNamespace[] = "nk_sw";
-constexpr char kNvsKeyMute[] = "mute";
-std::atomic<bool> s_muted{false};
+constexpr char kNvsKeyMicMute[] = "micmute";
+std::atomic<bool> s_mic_muted{false};
 
-void apply_mute(bool muted)
-{
-    // チャンネルの音量（声は 1、合図音は 0）を 0 / 255 にする。M5.Speaker の全体の音量（voice_player の鎖が持つ）には触らない。
-    // チャンネルの音量は Speaker.begin / end をまたいで残り、再生タスクが次の PCM の塊（声は 512 標本）から読む。
-    M5.Speaker.setAllChannelVolume(muted ? 0 : 255);
-}
+// ---- 操作の要求（main のループ・サンプラが取り出す）----
+std::atomic<bool> s_talk_request{false}, s_surprise_request{false};
 
 // ---- 印 ----
 // 配置（画面の中心から、顔の向きの座標。顔と一緒に回る。466 px の円の半径は 233）:
 //   顔: draw_face の 4 倍の顔の枠の中心から kFaceShiftY（20 px）下げて置く（枠の中心のままでは、目が多くて見た目の重心が上に寄る）。
 //     目のスプライトは y -92〜+4・x ±144、口は y +4〜132・x ±64。目の中心は y -48、口の線は y +72。四隅でも半径 172。
-//   ミュートの印: 56×56 のスプライトを、顔の真下の y = +176 に置く（y 148〜204。四隅で半径 206）。顔の口・オーブ（半径 144）と重ならない。
+//   マイクミュートの印: 56×56 のスプライトを、顔の真下の y = +176 に置く（y 148〜204。四隅で半径 206）。顔の口・オーブ（半径 144）と重ならない。
 //   耳（聞いている印）: 半径 210〜220 の弧を、顔の右（0°）と左（180°）のまわり ±25° に。目のスプライト（x ±144）の外。
-//   ミュートの縁: 半径 227〜232 の全周の輪（暗い赤）。回しても形が変わらないので、角度が変わったときの描き直しでは消さず、描き直さない。
+//   マイクミュートの縁: 半径 227〜232 の全周の輪（暗い赤）。回しても形が変わらないので、角度が変わったときの描き直しでは消さず、描き直さない。
 // 回したスプライトは自分の四角を黒で上書きするので、印は顔・オーブのスプライトの外に置く（重なると、顔を描くたびに印が欠ける）。
 // 全体の描き直し（nk_sw_frame_begin）は、全面ではなく、印の届く半径（耳を出していれば 222、なければ 208）までの円だけを消す。
 // 全面を消すのは、起動画面の後の最初の 1 回だけ（そのときは縁も描き直す）。
@@ -131,9 +128,9 @@ constexpr float kIconOffsetY = 176.0f;
 constexpr int kEarInner = 210, kEarOuter = 220;
 constexpr float kEarHalfDeg = 25.0f;
 constexpr uint32_t kEarPeriodMs = 1200;        // 耳の明るさの脈の周期（4 段。段が替わるときだけ描く）
-constexpr uint32_t kToastMs = 1500;            // 切り替えた直後に、印を明るく出す時間（解いたときは音が出る印を出して消す）
+constexpr uint32_t kToastMs = 1500;            // 切り替えた直後に、印を明るく出す時間（解いたときは緑のマイクの印を出して消す）
 
-enum class Icon : uint8_t { None, MutedDim, MutedBright, Sound };
+enum class Icon : uint8_t { None, MutedDim, MutedBright, MicOn };
 Icon s_icon_drawn = Icon::None;
 uint8_t s_ear_drawn = 0;                       // 0 = 出していない、1〜4 = 明るさの段
 enum class Rim : uint8_t { Off, Dim, Bright };
@@ -161,30 +158,29 @@ bool icon_ready()
     if (!icon->createSprite(kIconSize, kIconSize)) {
         delete icon;
         s_icon_failed = true;
-        ESP_LOGW(kTag, "印のスプライト（%dx%d）を確保できなかった。ミュートの印は出さない", kIconSize, kIconSize);
+        ESP_LOGW(kTag, "印のスプライト（%dx%d）を確保できなかった。マイクミュートの印は出さない", kIconSize, kIconSize);
         return false;
     }
     s_icon = icon;
     return true;
 }
 
-// スピーカー（四角い胴と右に開く台形）に、× か音の波 2 本。16 ビットのスプライトなので、なめらかな線（drawWideLine）を使ってよい。
+// マイク（丸い頭の胴・受け皿の弧・脚・台）。ミュートは赤で、左上から右下へ斜線（まわりを黒で抜く）。解いた直後は緑で、斜線なし。
+// 16 ビットのスプライトなので、なめらかな線（drawWideLine）を使ってよい。fillArc の角度は 0° が右・時計回り（0〜180° が下半分）。
 void paint_icon(M5Canvas &c, Icon icon)
 {
     c.fillScreen(TFT_BLACK);
     if (icon == Icon::None) return;
     const int x = kIconSize / 2, y = kIconSize / 2;
-    const uint16_t ink = icon == Icon::Sound ? lgfx::color565(120, 230, 140)
+    const uint16_t ink = icon == Icon::MicOn ? lgfx::color565(120, 230, 140)
                        : scale565(255, 80, 60, icon == Icon::MutedBright ? 1.0f : 0.45f);
-    c.fillRect(x - 22, y - 8, 11, 16, ink);
-    c.fillTriangle(x - 12, y - 8, x, y - 20, x, y + 20, ink);
-    c.fillTriangle(x - 12, y - 8, x - 12, y + 8, x, y + 20, ink);
-    if (icon == Icon::Sound) {
-        c.fillArc(x + 2, y, 11, 8, 315.0f, 45.0f, ink);
-        c.fillArc(x + 2, y, 20, 17, 310.0f, 50.0f, ink);
-    } else {
-        c.drawWideLine(x + 7, y - 10, x + 23, y + 10, 2.0f, ink);
-        c.drawWideLine(x + 7, y + 10, x + 23, y - 10, 2.0f, ink);
+    c.fillArc(x, y - 3, 15, 12, 0.0f, 180.0f, ink);       // 受け皿（y -3〜+12）
+    c.fillRoundRect(x - 7, y - 23, 14, 28, 7, ink);       // 胴（y -23〜+5）
+    c.fillRect(x - 1, y + 11, 3, 8, ink);                 // 脚
+    c.fillRect(x - 9, y + 19, 19, 3, ink);                // 台
+    if (icon != Icon::MicOn) {
+        c.drawWideLine(x - 17, y - 19, x + 17, y + 19, 3.5f, TFT_BLACK);
+        c.drawWideLine(x - 17, y - 19, x + 17, y + 19, 1.8f, ink);
     }
 }
 
@@ -213,7 +209,7 @@ void draw_ears(uint8_t level)
     }
 }
 
-// ミュートの縁: Off は黒で同じ輪を塗って消す。全周なので 1 回の転送は全面（434 KB）になる。切り替えたときと全面を消したときだけ描く。
+// マイクミュートの縁: Off は黒で同じ輪を塗って消す。全周なので 1 回の転送は全面（434 KB）になる。切り替えたときと全面を消したときだけ描く。
 void draw_rim(Rim rim)
 {
     auto &d = M5.Display;
@@ -287,13 +283,12 @@ void nk_sw_init(void)
     uint8_t mute = 0;
     nvs_handle_t handle;
     if (nvs_open(kNvsNamespace, NVS_READONLY, &handle) == ESP_OK) {
-        if (nvs_get_u8(handle, kNvsKeyMute, &mute) != ESP_OK) mute = 0;   // キーが無い（初めての起動）は、音を出す
+        if (nvs_get_u8(handle, kNvsKeyMicMute, &mute) != ESP_OK) mute = 0;   // キーが無い（初めての起動）は、起動語を待ち受ける
         nvs_close(handle);
     }
-    s_muted.store(mute != 0);
+    s_mic_muted.store(mute != 0);
     s_last_muted = mute != 0;
-    apply_mute(mute != 0);
-    ESP_LOGI(kTag, "StopWatch UI: 角度=%d°（起動画面 %d°）ミュート=%s", static_cast<int>(s_target), s_boot_quarter * 90, mute ? "入" : "切");
+    ESP_LOGI(kTag, "StopWatch UI: 角度=%d°（起動画面 %d°）マイクミュート=%s", static_cast<int>(s_target), s_boot_quarter * 90, mute ? "入" : "切");
 }
 
 void nk_sw_note_accel(int16_t ax, int16_t ay, int16_t az)
@@ -394,7 +389,7 @@ void nk_sw_frame_begin(bool force, bool face)
         s_rim_drawn = Rim::Off;
         s_rim_redraw = true;
     } else {
-        // 縁（半径 227〜）を残し、印の届く円だけを消す（顔・オーブ・ミュートの印は 206 まで、耳は 220 まで）。
+        // 縁（半径 227〜）を残し、印の届く円だけを消す（顔・オーブ・マイクミュートの印は 206 まで、耳は 220 まで）。
         d.fillCircle(d.width() / 2, d.height() / 2, s_ear_drawn ? kClearRadiusEars : kClearRadius, TFT_BLACK);
     }
 }
@@ -432,16 +427,16 @@ void nk_sw_draw_overlay(uint32_t now_ms, bool force, bool face, bool listening, 
 {
     const int64_t t0 = esp_timer_get_time();
     bool drew = false;
-    const bool muted = s_muted.load();
+    const bool muted = s_mic_muted.load();
     if (muted != s_last_muted) {
         s_last_muted = muted;
-        s_toast_active = true;                   // 切り替えた直後は明るく出す（解いたときは、音が出る印を出して消す）
+        s_toast_active = true;                   // 切り替えた直後は明るく出す（解いたときは、緑のマイクの印を出して消す）
         s_toast_until_ms = now_ms + kToastMs;
     }
     if (s_toast_active && static_cast<int32_t>(now_ms - s_toast_until_ms) >= 0) s_toast_active = false;
-    // ミュートの間は、ふだんは暗く（焼き付きと電力）、話している間（音が出ていないことを知らせる）と切り替えた直後は明るく。
-    const Icon icon = muted ? (speaking || s_toast_active ? Icon::MutedBright : Icon::MutedDim)
-                            : (s_toast_active ? Icon::Sound : Icon::None);
+    // マイクミュートの間は、ふだんは暗く（焼き付きと電力）、切り替えた直後は明るく。
+    const Icon icon = muted ? (s_toast_active ? Icon::MutedBright : Icon::MutedDim)
+                            : (s_toast_active ? Icon::MicOn : Icon::None);
     if (force || icon != s_icon_drawn) {
         // 画面を消した直後で、出す印も無ければ、何も描かない（消した範囲のまま）。
         if (!(force && icon == Icon::None)) { draw_icon(icon); drew = true; }
@@ -452,7 +447,7 @@ void nk_sw_draw_overlay(uint32_t now_ms, bool force, bool face, bool listening, 
         if (!(force && ear == 0)) { draw_ears(ear); drew = true; }
         s_ear_drawn = ear;
     }
-    // ミュートの縁: 角度が変わっただけ（force）では描かない（消していないので残っている）。
+    // マイクミュートの縁: 角度が変わっただけ（force）では描かない（消していないので残っている）。
     const Rim rim = muted ? (s_toast_active ? Rim::Bright : Rim::Dim) : Rim::Off;
     if (s_rim_redraw || rim != s_rim_drawn) {
         if (!(s_rim_redraw && rim == Rim::Off)) { draw_rim(rim); drew = true; }
@@ -530,29 +525,33 @@ void nk_sw_boot_voice_name(const char *text)
     d.setTextSize(1);
 }
 
-bool nk_sw_muted(void) { return s_muted.load(); }
+bool nk_sw_mic_muted(void) { return s_mic_muted.load(); }
 
-void nk_sw_set_mute(bool muted, bool save)
+void nk_sw_set_mic_mute(bool muted, bool save)
 {
-    s_muted.store(muted);
-    apply_mute(muted);
+    s_mic_muted.store(muted);
     bool saved = false;
     if (save) {
         nvs_handle_t handle;
         if (nvs_open(kNvsNamespace, NVS_READWRITE, &handle) == ESP_OK) {
-            saved = nvs_set_u8(handle, kNvsKeyMute, muted ? 1 : 0) == ESP_OK && nvs_commit(handle) == ESP_OK;
+            saved = nvs_set_u8(handle, kNvsKeyMicMute, muted ? 1 : 0) == ESP_OK && nvs_commit(handle) == ESP_OK;
             nvs_close(handle);
         }
-        if (!saved) ESP_LOGW(kTag, "[MUTE] NVS に保存できなかった（次の起動では前の状態に戻る）");
+        if (!saved) ESP_LOGW(kTag, "[MICMUTE] NVS に保存できなかった（次の起動では前の状態に戻る）");
     }
-    ESP_LOGI(kTag, "[MUTE] %s%s", muted ? "入（音を出さない）" : "切（音を出す）", save ? (saved ? "・保存した" : "") : "・保存しない");
+    ESP_LOGI(kTag, "[MICMUTE] %s%s", muted ? "入（起動語を待ち受けない）" : "切（起動語を待ち受ける）", save ? (saved ? "・保存した" : "") : "・保存しない");
 }
 
-bool nk_sw_toggle_mute(void)
+bool nk_sw_toggle_mic_mute(void)
 {
-    const bool muted = !s_muted.load();
-    nk_sw_set_mute(muted, true);
+    const bool muted = !s_mic_muted.load();
+    nk_sw_set_mic_mute(muted, true);
     return muted;
 }
+
+void nk_sw_request_talk(void) { s_talk_request.store(true); }
+bool nk_sw_take_talk_request(void) { return s_talk_request.exchange(false); }
+void nk_sw_request_surprise(void) { s_surprise_request.store(true); }
+bool nk_sw_take_surprise_request(void) { return s_surprise_request.exchange(false); }
 
 #endif  // CONFIG_NK_BOARD_STOPWATCH

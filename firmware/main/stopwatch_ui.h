@@ -1,6 +1,6 @@
 #pragma once
 
-// StopWatch のビルド（Kconfig の NK_BOARD_STOPWATCH）だけが持つ: 画面の向き（重力に合わせて連続の角度）、ミュート、円形の画面の印と起動画面。
+// StopWatch のビルド（Kconfig の NK_BOARD_STOPWATCH）だけが持つ: 画面の向き（重力に合わせて連続の角度）、マイクミュート、円形の画面の印と起動画面、ボタンの操作の受け渡し。
 // AtomS3R・EchoS3R の既定のビルドと StackChan のビルドは、このファイルの中身も stopwatch_ui.cpp も入れない
 // （宣言も CONFIG_NK_BOARD_STOPWATCH の中だけ。呼び出し側も同じ条件の中だけ）。
 //
@@ -9,12 +9,14 @@
 //   加速度（BMI270 の生値）の画面の面内の成分から角度を求め、低域通過・不感帯（±12°）・ヒステリシスを入れる。平らに置いたとき（面内の成分が小さい）は、
 //   直前の角度のまま。角度が変わるときは、表示の角度を目標へ数フレームかけて寄せる（滑らかに回る）。数値は stopwatch_ui.cpp の先頭。
 //   表示スタイルの 90° 刻み（Face90 / 180 / 270。display_style.h）は、この角度に足す。起動画面は文字なので、最寄りの 90° 刻みで出す。
-// ミュート: KEY B の短押しで切り替える。M5.Speaker のチャンネルの音量を 0 にするだけで、音量の設定（NVS の vol・「上」「下」の聞きとり）には触らない。
-//   聞きとり・合成・口の動きはそのまま続き、音だけが出ない。状態は NVS（名前空間 nk_sw、キー mute）に保存し、再起動の後も続く
-//   （起動のあいさつを必ず話すファームなので、静かな場所で再起動しても鳴らないように）。ミュートの間は、顔の下（縁の近く）に印を出し、
-//   画面のいちばん外の縁を細い暗い赤の輪にする（切り替えた直後の 1.5 秒だけ少し明るく）。
+// マイクミュート: KEY B の短押しで切り替える。入れている間は、起動語（のんきちゃん）の待受をやめてマイクを閉じる（voice_listen.cpp の待受が
+//   nk_sw_mic_muted を見て、入らない・出る）。音は今までどおり出る（返事・驚きの声・合図音）。KEY A の短押し（対話を始める）は、押した 1 回だけ
+//   マイクを開いて聞きとるので、マイクミュートの間も使える。状態は NVS（名前空間 nk_sw、キー micmute）に保存し、再起動の後も続く。
+//   マイクミュートの間は、顔の下（縁の近く）にマイクに斜線の印を出し、画面のいちばん外の縁を細い暗い赤の輪にする（切り替えた直後の 1.5 秒だけ少し明るく）。
 // 聞いている印: 顔の表示スタイルで聞きとっている間（合図音「ピポ」の後、録って判定している間）、顔の左右の縁に緑の弧（耳）を出す。
-//   ミュートの間は合図音が聞こえないので、画面で分かるように。オーブの表示スタイルは、オーブの色（緑）がその印。
+//   オーブの表示スタイルは、オーブの色（緑）がその印。
+// 操作の要求: 対話を始める（KEY A の短押し・シリアルの talk）と、驚きの声の試し（シリアルの surprise）は、旗を立てるだけ。
+//   対話は main のループが、驚きはサンプラ（imu_sampler.cpp）が取り出して行う。
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -28,7 +30,7 @@ extern "C" {
 #endif
 
 // nk_board_init() の直後（IMU のサンプラが動き出す前）に 1 回呼ぶ。
-// 加速度を 1 回読んで最初の角度（起動画面の向き）を決め、NVS のミュートを読んで効かせる（nvs_flash_init() が済んでいること）。
+// 加速度を 1 回読んで最初の角度（起動画面の向き）を決め、NVS のマイクミュートを読む（nvs_flash_init() が済んでいること）。
 void nk_sw_init(void);
 
 // ---- 画面の向き ----
@@ -44,13 +46,13 @@ float nk_sw_view_angle(void);
 uint8_t nk_sw_boot_quarter(void);
 
 // ---- 描画（main のループ・draw_face から。main タスクだけ）----
-// 1 周期の描画の前後に呼ぶ。force（角度が変わった・表示を切り替えた）なら、画面を消し（起動画面の後の最初の 1 回は全面、以後はミュートの縁を
+// 1 周期の描画の前後に呼ぶ。force（角度が変わった・表示を切り替えた）なら、画面を消し（起動画面の後の最初の 1 回は全面、以後はマイクミュートの縁を
 // 残して内側の円だけ）、全体を 1 回の転送にまとめて、その時間を数える。
 // face: 顔の表示スタイルか（時間を「全体の描き直し」として数えるのは顔のときだけ。オーブは [ORB] が数える）。
 // end は、10 秒ごとに描画の時間（[FACE] eye / mouth / full / mark の frames・avg・max）をログに出す。
 void nk_sw_frame_begin(bool force, bool face);
 void nk_sw_frame_end(void);
-// ミュート・音が出る印と、聞いている印（耳）を描く。顔・オーブを描いた後に呼ぶ。
+// マイクミュートの印と、聞いている印（耳）を描く。顔・オーブを描いた後に呼ぶ。
 // force: 画面を消した直後（描き直す）。状態が変わっていなければ何もしない。
 // face: 顔の表示スタイル（耳は顔のときだけ）。listening / speaking: nk::orb_state と同じ決め方（話しているが優先）。
 void nk_sw_draw_overlay(uint32_t now_ms, bool force, bool face, bool listening, bool speaking);
@@ -61,12 +63,21 @@ void nk_sw_draw_overlay(uint32_t now_ms, bool force, bool face, bool listening, 
 void nk_sw_boot_progress(const char *label, int pct);
 void nk_sw_boot_voice_name(const char *text);
 
-// ---- ミュート ----
-bool nk_sw_muted(void);
+// ---- マイクミュート ----
+// どのタスクから読んでもよい（atomic）。true の間、起動語の待受は入らない。
+bool nk_sw_mic_muted(void);
 // 切り替えて NVS に保存し、新しい状態を返す（KEY B の短押し）。
-bool nk_sw_toggle_mute(void);
-// save = false なら NVS に書かない（シリアルの mute 0 / mute 1 の試験用）。
-void nk_sw_set_mute(bool muted, bool save);
+bool nk_sw_toggle_mic_mute(void);
+// save = false なら NVS に書かない（シリアルの micmute 0 / micmute 1 の試験用）。
+void nk_sw_set_mic_mute(bool muted, bool save);
+
+// ---- 操作の要求 ----
+// 対話を始める（KEY A の短押しと同じ）。main のループが nk_sw_take_talk_request で取り出し、聞きとりを始める。
+void nk_sw_request_talk(void);
+bool nk_sw_take_talk_request(void);
+// 驚きの声を 1 回話す（強い G・転がりが当たったのと同じ道。シリアルの試験用）。サンプラが nk_sw_take_surprise_request で取り出す。
+void nk_sw_request_surprise(void);
+bool nk_sw_take_surprise_request(void);
 
 #ifdef __cplusplus
 }

@@ -25,7 +25,9 @@ menu "nonkiai board"
             the AtomS3R / EchoS3R. The built-in speaker and microphone (ES8311 on the internal I2C, set up by
             M5Unified) are used, the board check expects board_M5StopWatch, and the app marker becomes
             NKBOARD1stopwatch (BLE STATUS 0xA5 = 5). The IR output and the SG90 servo are left out (GPIO47 is
-            the internal I2C and GPIO2 is KEY A on this board). The face rotates to stay upright against gravity
-            and KEY B toggles mute (main/stopwatch_ui.cpp).
+            the internal I2C and GPIO2 is KEY A on this board). The face rotates to stay upright against gravity,
+            KEY A starts a conversation or stops the voice, and KEY B toggles the microphone mute
+            (main/stopwatch_ui.cpp). Motion gestures are left out; a hard shake or a roll makes it react with
+            surprise instead (main/stopwatch_surprise.h).
             Select it with sdkconfig.defaults.stopwatch, not by hand: that file also sets the 16 MB flash.
 endmenu
