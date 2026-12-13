@@ -1,6 +1,7 @@
 #pragma once
 
-// StopWatch のビルド（Kconfig の NK_BOARD_STOPWATCH）だけが持つ: 画面の向き（重力に合わせて連続の角度）、マイクミュート、円形の画面の印と起動画面、ボタンの操作の受け渡し。
+// StopWatch のビルド（Kconfig の NK_BOARD_STOPWATCH）だけが持つ: 画面の向き（重力に合わせて連続の角度）、マイクミュート、円形の画面の印と起動画面、
+// ボタンの操作の受け渡し、画面のタッチ（声を止める・音量と明るさの調整）。
 // AtomS3R・EchoS3R の既定のビルドと StackChan のビルドは、このファイルの中身も stopwatch_ui.cpp も入れない
 // （宣言も CONFIG_NK_BOARD_STOPWATCH の中だけ。呼び出し側も同じ条件の中だけ）。
 //
@@ -17,6 +18,10 @@
 //   オーブの表示スタイルは、オーブの色（緑）がその印。
 // 操作の要求: 対話を始める（KEY A の短押し・シリアルの talk）と、驚きの声の試し（シリアルの surprise）は、旗を立てるだけ。
 //   対話は main のループが、驚きはサンプラ（imu_sampler.cpp）が取り出して行う。
+// 画面のタッチ: 話している・歌っている最中に触れると、その声を止める。そうでないときのタップ（触れて、動かさずに離す）で、音量と明るさの調整の表示
+//   （顔の右に音量の縦の弧、顔の上に明るさの横の弧）が出る。出ている間だけ、上下のスワイプで音量（0〜200）、左右のスワイプで明るさ（20〜255。0 にはしない）が変わる。
+//   上下・左右は、表示の向きで見た向き。もう 1 回タップするか、4 秒触らなければ閉じる。値は指を離したときに NVS に保存する
+//   （音量は声の設定と同じ場所。明るさは名前空間 nk_sw、キー bright。次の起動で nk_sw_init が効かせる）。
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -30,7 +35,7 @@ extern "C" {
 #endif
 
 // nk_board_init() の直後（IMU のサンプラが動き出す前）に 1 回呼ぶ。
-// 加速度を 1 回読んで最初の角度（起動画面の向き）を決め、NVS のマイクミュートを読む（nvs_flash_init() が済んでいること）。
+// 加速度を 1 回読んで最初の角度（起動画面の向き）を決め、NVS のマイクミュートと明るさを読む（nvs_flash_init() が済んでいること）。
 void nk_sw_init(void);
 
 // ---- 画面の向き ----
@@ -52,7 +57,7 @@ uint8_t nk_sw_boot_quarter(void);
 // end は、10 秒ごとに描画の時間（[FACE] eye / mouth / full / mark の frames・avg・max）をログに出す。
 void nk_sw_frame_begin(bool force, bool face);
 void nk_sw_frame_end(void);
-// マイクミュートの印と、聞いている印（耳）を描く。顔・オーブを描いた後に呼ぶ。
+// マイクミュートの印・聞いている印（耳）・音量と明るさの調整のゲージを描く。顔・オーブを描いた後に呼ぶ。
 // force: 画面を消した直後（描き直す）。状態が変わっていなければ何もしない。
 // face: 顔の表示スタイル（耳は顔のときだけ）。listening / speaking: nk::orb_state と同じ決め方（話しているが優先）。
 void nk_sw_draw_overlay(uint32_t now_ms, bool force, bool face, bool listening, bool speaking);
@@ -70,6 +75,16 @@ bool nk_sw_mic_muted(void);
 bool nk_sw_toggle_mic_mute(void);
 // save = false なら NVS に書かない（シリアルの micmute 0 / micmute 1 の試験用）。
 void nk_sw_set_mic_mute(bool muted, bool save);
+
+// ---- 画面のタッチ ----
+// main のループが、M5.update() のたびに呼ぶ（main タスクだけ）。触れて声を止める・タップで調整の表示を出す・スワイプで音量と明るさを変える。
+void nk_sw_touch_step(uint32_t now_ms);
+// シリアルの試験用（画面に触れずに試す）。旗を立てるだけで、次の nk_sw_touch_step が、本物のタッチと同じ道で行う。
+// tap: タップ 1 回。swipe: 画面の中で (dx, dy) 画素（x 右・y 下。画面の座標）動かして離す。brightness: 明るさを value にする（下限より暗くはしない。save で NVS に保存）。
+void nk_sw_request_tap(void);
+void nk_sw_request_swipe(int dx, int dy);
+void nk_sw_request_brightness(int value, bool save);
+uint8_t nk_sw_brightness(void);
 
 // ---- 操作の要求 ----
 // 対話を始める（KEY A の短押しと同じ）。main のループが nk_sw_take_talk_request で取り出し、聞きとりを始める。

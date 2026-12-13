@@ -9,10 +9,13 @@
 
 #include <M5Unified.hpp>
 
+#include "ble_stream.h"
 #include "board.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "nvs.h"
+#include "voice_config.h"
+#include "voice_player.h"
 
 namespace {
 
@@ -108,6 +111,35 @@ std::atomic<bool> s_mic_muted{false};
 
 // ---- 操作の要求（main のループ・サンプラが取り出す）----
 std::atomic<bool> s_talk_request{false}, s_surprise_request{false};
+// シリアルの tap / swipe / bright（画面に触れずに試す）: [種類:8（1 = タップ、2 = スワイプ、3 = 明るさ）][a:16][b:16]。0 = 要求なし。
+// 画面（明るさの命令も QSPI のバスを使う）に触るのは main タスクだけにするので、nk_sw_touch_step が取り出して行う。
+std::atomic<uint64_t> s_touch_test{0};
+
+// ---- 音量・明るさの調整（画面のタッチ）----
+// 画面を 1 回タップすると調整の表示（ゲージ）が出て、その間だけ、上下のスワイプで音量、左右のスワイプで明るさが変わる
+// （タップせずにスワイプしても変わらない。下げて持ち歩く間に、体や服が触れて変わらないように）。もう 1 回タップするか、kAdjustIdleMs 触らなければ閉じる。
+// 上下・左右は、表示の向き（nk_sw_view_angle）で見た向き（下げて逆さまのときも、見えている上が「上」）。
+// 1 回の押しでは、先に kAdjustLockPx 動いた方の向きだけを変える（斜めに動かしても、もう片方は変わらない）。
+// 音量は 0〜kVolumeMax（聞きとりの「上」の上限と同じ）、明るさは kBrightnessMin〜255（0 にはしない: 画面が消えると、戻す操作が見えない）。
+// 明るさは動かしている間すぐ変え、音量は指を離したときに効かせる。どちらも、離したときに NVS に保存する（音量は声の設定と同じ場所、明るさは nk_sw / bright）。
+constexpr uint32_t kAdjustIdleMs = 4000;
+constexpr float kAdjustLockPx = 12.0f;
+constexpr float kAdjustFullPx = 300.0f;        // これだけ動かすと、端から端まで変わる
+constexpr int kVolumeMax = 200;
+constexpr int kBrightnessMin = 20;
+constexpr char kNvsKeyBright[] = "bright";
+enum class Axis : uint8_t { None, Volume, Brightness };
+struct Adjust {
+    bool active = false;        // 調整の表示が出ている
+    bool pressed = false;       // 押している
+    bool ignore = false;        // この押しは声を止めた（調整に入らず、変えない）
+    Axis axis = Axis::None;     // この押しで変える向き
+    Axis last = Axis::None;     // この表示の間に、最後に変えたもの（印）
+    int start = 0;              // 押したときの値
+    int volume = 0, brightness = 0;
+    bool changed = false;       // この押しで値が変わった（離したときに保存する）
+    uint32_t touched_ms = 0;    // 最後に触れた・入った時刻
+} s_adj;
 
 // ---- 印 ----
 // 配置（画面の中心から、顔の向きの座標。顔と一緒に回る。466 px の円の半径は 233）:
@@ -130,7 +162,16 @@ constexpr float kEarHalfDeg = 25.0f;
 constexpr uint32_t kEarPeriodMs = 1200;        // 耳の明るさの脈の周期（4 段。段が替わるときだけ描く）
 constexpr uint32_t kToastMs = 1500;            // 切り替えた直後に、印を明るく出す時間（解いたときは緑のマイクの印を出して消す）
 
-enum class Icon : uint8_t { None, MutedDim, MutedBright, MicOn };
+// 調整のゲージ（耳と同じ帯の弧。調整の表示が出ている間は、耳を出さない）:
+//   音量: 顔の右の縦の弧（右下 +40° から右上 −40° まで。下から上へ伸びる）。明るさ: 顔の上の横の弧（左上 230° から右上 310° まで。左から右へ伸びる）。
+//   値は 0〜kGaugeSpanDeg の度で持ち、変わった分の弧だけを塗り直す（全体を描くのは、出すとき・角度が変わったとき）。
+constexpr int kGaugeSpanDeg = 80;
+constexpr float kVolGaugeEnd = 40.0f;          // 音量の弧の下の端（ここから反時計回りに伸びる）
+constexpr float kBrightGaugeStart = 230.0f;    // 明るさの弧の左の端（ここから時計回りに伸びる）
+struct GaugeDrawn { bool shown; int volume, brightness; };
+GaugeDrawn s_gauge = {false, 0, 0};
+
+enum class Icon : uint8_t { None, MutedDim, MutedBright, MicOn, Volume, Brightness };
 Icon s_icon_drawn = Icon::None;
 uint8_t s_ear_drawn = 0;                       // 0 = 出していない、1〜4 = 明るさの段
 enum class Rim : uint8_t { Off, Dim, Bright };
@@ -165,13 +206,36 @@ bool icon_ready()
     return true;
 }
 
+constexpr uint16_t kVolumeInk = lgfx::color565(90, 200, 230);       // 音量: 水色
+constexpr uint16_t kBrightnessInk = lgfx::color565(245, 200, 80);   // 明るさ: 黄
+constexpr uint16_t kGaugeTrack = lgfx::color565(56, 56, 56);        // ゲージの伸びていない部分
+
 // マイク（丸い頭の胴・受け皿の弧・脚・台）。ミュートは赤で、左上から右下へ斜線（まわりを黒で抜く）。解いた直後は緑で、斜線なし。
+// 調整の間は、最後に変えたものの印: 音量はスピーカー（四角い胴と右に開く台形）に音の波 2 本、明るさは太陽（丸と 8 本の光）。
 // 16 ビットのスプライトなので、なめらかな線（drawWideLine）を使ってよい。fillArc の角度は 0° が右・時計回り（0〜180° が下半分）。
 void paint_icon(M5Canvas &c, Icon icon)
 {
     c.fillScreen(TFT_BLACK);
     if (icon == Icon::None) return;
     const int x = kIconSize / 2, y = kIconSize / 2;
+    if (icon == Icon::Volume) {
+        c.fillRect(x - 22, y - 8, 11, 16, kVolumeInk);
+        c.fillTriangle(x - 12, y - 8, x, y - 20, x, y + 20, kVolumeInk);
+        c.fillTriangle(x - 12, y - 8, x - 12, y + 8, x, y + 20, kVolumeInk);
+        c.fillArc(x + 2, y, 11, 8, 315.0f, 45.0f, kVolumeInk);
+        c.fillArc(x + 2, y, 20, 17, 310.0f, 50.0f, kVolumeInk);
+        return;
+    }
+    if (icon == Icon::Brightness) {
+        c.fillCircle(x, y, 9, kBrightnessInk);
+        for (int i = 0; i < 8; ++i) {
+            const float a = i * 45.0f * kDegToRad;
+            const float ca = std::cos(a), sa = std::sin(a);
+            c.drawWideLine(x + static_cast<int>(std::lround(14.0f * ca)), y + static_cast<int>(std::lround(14.0f * sa)),
+                           x + static_cast<int>(std::lround(22.0f * ca)), y + static_cast<int>(std::lround(22.0f * sa)), 1.8f, kBrightnessInk);
+        }
+        return;
+    }
     const uint16_t ink = icon == Icon::MicOn ? lgfx::color565(120, 230, 140)
                        : scale565(255, 80, 60, icon == Icon::MutedBright ? 1.0f : 0.45f);
     c.fillArc(x, y - 3, 15, 12, 0.0f, 180.0f, ink);       // 受け皿（y -3〜+12）
@@ -217,6 +281,57 @@ void draw_rim(Rim rim)
     d.startWrite();
     d.fillArc(d.width() / 2, d.height() / 2, kRimOuter, kRimInner, 0.0f, 360.0f, ink);
     d.endWrite();
+}
+
+// 値（0〜最大）を、ゲージの度（0〜kGaugeSpanDeg）にする。
+int gauge_deg(int value, int low, int high)
+{
+    if (value <= low) return 0;
+    if (value >= high) return kGaugeSpanDeg;
+    return (value - low) * kGaugeSpanDeg / (high - low);
+}
+
+// 顔の向きの角度 a0〜a1（a0 < a1。0° が顔の右・時計回り）の弧を塗る。1 回の転送は、その弧を囲む四角だけ。
+void gauge_arc(float a0, float a1, uint16_t color)
+{
+    if (a1 <= a0) return;
+    auto &d = M5.Display;
+    const float start = wrap360(s_view + a0);
+    d.startWrite();
+    d.fillArc(d.width() / 2, d.height() / 2, kEarOuter, kEarInner, start, start + (a1 - a0), color);
+    d.endWrite();
+}
+
+// 音量の弧のうち、度 from〜to（下の端から数える）を塗る。明るさは、左の端から数える。
+void volume_arc(int from, int to, uint16_t color) { gauge_arc(kVolGaugeEnd - to, kVolGaugeEnd - from, color); }
+void brightness_arc(int from, int to, uint16_t color) { gauge_arc(kBrightGaugeStart + from, kBrightGaugeStart + to, color); }
+
+// ゲージを今の状態に合わせる。full: 画面を消した直後（全部描く）。描いたら true。
+bool draw_gauge(bool full)
+{
+    const bool shown = s_adj.active;
+    const int volume = gauge_deg(s_adj.volume, 0, kVolumeMax), brightness = gauge_deg(s_adj.brightness, kBrightnessMin, 255);
+    bool drew = false;
+    if (shown && (full || !s_gauge.shown)) {
+        volume_arc(0, volume, kVolumeInk);
+        volume_arc(volume, kGaugeSpanDeg, kGaugeTrack);
+        brightness_arc(0, brightness, kBrightnessInk);
+        brightness_arc(brightness, kGaugeSpanDeg, kGaugeTrack);
+        drew = true;
+    } else if (shown) {
+        // 変わった分だけ: 伸びた分は色で、縮んだ分は伸びていない色で
+        if (volume > s_gauge.volume) volume_arc(s_gauge.volume, volume, kVolumeInk);
+        else if (volume < s_gauge.volume) volume_arc(volume, s_gauge.volume, kGaugeTrack);
+        if (brightness > s_gauge.brightness) brightness_arc(s_gauge.brightness, brightness, kBrightnessInk);
+        else if (brightness < s_gauge.brightness) brightness_arc(brightness, s_gauge.brightness, kGaugeTrack);
+        drew = volume != s_gauge.volume || brightness != s_gauge.brightness;
+    } else if (s_gauge.shown && !full) {
+        volume_arc(0, kGaugeSpanDeg, TFT_BLACK);
+        brightness_arc(0, kGaugeSpanDeg, TFT_BLACK);
+        drew = true;
+    }
+    s_gauge = {shown, volume, brightness};
+    return drew;
 }
 
 uint8_t ear_level(uint32_t now_ms)
@@ -280,15 +395,20 @@ void nk_sw_init(void)
     s_target = s_shown = s_view = wrap360(angle);
     s_boot_quarter = static_cast<uint8_t>(static_cast<int>(std::lround(s_target / 90.0f)) % 4);
 
-    uint8_t mute = 0;
+    uint8_t mute = 0, bright = 0;
+    bool bright_saved = false;
     nvs_handle_t handle;
     if (nvs_open(kNvsNamespace, NVS_READONLY, &handle) == ESP_OK) {
         if (nvs_get_u8(handle, kNvsKeyMicMute, &mute) != ESP_OK) mute = 0;   // キーが無い（初めての起動）は、起動語を待ち受ける
+        bright_saved = nvs_get_u8(handle, kNvsKeyBright, &bright) == ESP_OK;
         nvs_close(handle);
     }
     s_mic_muted.store(mute != 0);
     s_last_muted = mute != 0;
-    ESP_LOGI(kTag, "StopWatch UI: 角度=%d°（起動画面 %d°）マイクミュート=%s", static_cast<int>(s_target), s_boot_quarter * 90, mute ? "入" : "切");
+    // 保存した明るさ（キーが無ければ、M5Unified が決めた明るさのまま）。下限より暗い値は、下限にする。
+    if (bright_saved) M5.Display.setBrightness(bright < kBrightnessMin ? kBrightnessMin : bright);
+    ESP_LOGI(kTag, "StopWatch UI: 角度=%d°（起動画面 %d°）マイクミュート=%s 明るさ=%u%s", static_cast<int>(s_target), s_boot_quarter * 90,
+             mute ? "入" : "切", static_cast<unsigned>(M5.Display.getBrightness()), bright_saved ? "（保存した値）" : "");
 }
 
 void nk_sw_note_accel(int16_t ax, int16_t ay, int16_t az)
@@ -389,8 +509,8 @@ void nk_sw_frame_begin(bool force, bool face)
         s_rim_drawn = Rim::Off;
         s_rim_redraw = true;
     } else {
-        // 縁（半径 227〜）を残し、印の届く円だけを消す（顔・オーブ・マイクミュートの印は 206 まで、耳は 220 まで）。
-        d.fillCircle(d.width() / 2, d.height() / 2, s_ear_drawn ? kClearRadiusEars : kClearRadius, TFT_BLACK);
+        // 縁（半径 227〜）を残し、印の届く円だけを消す（顔・オーブ・マイクミュートの印は 206 まで、耳と調整のゲージは 220 まで）。
+        d.fillCircle(d.width() / 2, d.height() / 2, s_ear_drawn || s_gauge.shown ? kClearRadiusEars : kClearRadius, TFT_BLACK);
     }
 }
 
@@ -435,16 +555,22 @@ void nk_sw_draw_overlay(uint32_t now_ms, bool force, bool face, bool listening, 
     }
     if (s_toast_active && static_cast<int32_t>(now_ms - s_toast_until_ms) >= 0) s_toast_active = false;
     // マイクミュートの間は、ふだんは暗く（焼き付きと電力）、切り替えた直後は明るく。
-    const Icon icon = muted ? (s_toast_active ? Icon::MutedBright : Icon::MutedDim)
+    // 調整の表示が出ていて、何かを変えた後は、変えたもの（音量・明るさ）の印を先に出す。
+    const Icon icon = s_adj.active && s_adj.last == Axis::Volume ? Icon::Volume
+                    : s_adj.active && s_adj.last == Axis::Brightness ? Icon::Brightness
+                    : muted ? (s_toast_active ? Icon::MutedBright : Icon::MutedDim)
                             : (s_toast_active ? Icon::MicOn : Icon::None);
     if (force || icon != s_icon_drawn) {
         // 画面を消した直後で、出す印も無ければ、何も描かない（消した範囲のまま）。
         if (!(force && icon == Icon::None)) { draw_icon(icon); drew = true; }
         s_icon_drawn = icon;
     }
-    const uint8_t ear = face && listening && !speaking ? ear_level(now_ms) : 0;
+    // 耳と調整のゲージは同じ帯なので、調整の表示が出ている間は耳を出さない。消す方を先に描く（後から消すと、出した方が欠ける）。
+    const uint8_t ear = face && listening && !speaking && !s_adj.active ? ear_level(now_ms) : 0;
+    if (!force && ear == 0 && s_ear_drawn != 0) { draw_ears(0); drew = true; s_ear_drawn = 0; }
+    if (draw_gauge(force)) drew = true;
     if (force || ear != s_ear_drawn) {
-        if (!(force && ear == 0)) { draw_ears(ear); drew = true; }
+        if (ear != 0) { draw_ears(ear); drew = true; }
         s_ear_drawn = ear;
     }
     // マイクミュートの縁: 角度が変わっただけ（force）では描かない（消していないので残っている）。
@@ -548,6 +674,146 @@ bool nk_sw_toggle_mic_mute(void)
     nk_sw_set_mic_mute(muted, true);
     return muted;
 }
+
+// ---- 音量・明るさの調整（画面のタッチ）----
+namespace {
+
+bool save_u8(const char *key, uint8_t value)
+{
+    nvs_handle_t handle;
+    if (nvs_open(kNvsNamespace, NVS_READWRITE, &handle) != ESP_OK) return false;
+    const bool ok = nvs_set_u8(handle, key, value) == ESP_OK && nvs_commit(handle) == ESP_OK;
+    nvs_close(handle);
+    return ok;
+}
+
+int clamp_int(int v, int low, int high) { return v < low ? low : v > high ? high : v; }
+
+// 今の音量・明るさを読む（声の「上」「下」や設定の画面でも変わるので、押すたび・入るたびに読み直す）。
+void adjust_load()
+{
+    s_adj.volume = clamp_int(nk_voice_config_get_volume(), 0, kVolumeMax);
+    s_adj.brightness = clamp_int(M5.Display.getBrightness(), kBrightnessMin, 255);
+}
+
+// 押した。話している・歌っている声があれば止めて、その押しでは何もしない（今までの「タップで声を止める」）。
+void stroke_begin(uint32_t now_ms)
+{
+    s_adj.pressed = true;
+    s_adj.axis = Axis::None;
+    s_adj.changed = false;
+    s_adj.ignore = voice_player_speech_stop();
+    if (s_adj.ignore) ESP_LOGI(kTag, "[TOUCH] タップ -> 声を止める");
+    if (s_adj.active) {
+        adjust_load();
+        s_adj.touched_ms = now_ms;
+    }
+}
+
+// 押してからの移動（画面の座標。x 右・y 下）。調整の表示が出ている間だけ、表示の向きで見た上下・左右に分けて、値を変える。
+void stroke_move(int dx, int dy, uint32_t now_ms)
+{
+    if (!s_adj.active || s_adj.ignore) return;
+    s_adj.touched_ms = now_ms;
+    const float c = std::cos(s_view * kDegToRad), s = std::sin(s_view * kDegToRad);
+    const float vx = dx * c + dy * s, vy = -dx * s + dy * c;   // 画面の座標 → 表示の向きの座標（push_rotated の逆）
+    if (s_adj.axis == Axis::None) {
+        if (std::fabs(vx) < kAdjustLockPx && std::fabs(vy) < kAdjustLockPx) return;
+        s_adj.axis = std::fabs(vy) >= std::fabs(vx) ? Axis::Volume : Axis::Brightness;
+        s_adj.start = s_adj.axis == Axis::Volume ? s_adj.volume : s_adj.brightness;
+    }
+    if (s_adj.axis == Axis::Volume) {
+        const int value = clamp_int(s_adj.start + static_cast<int>(std::lround(-vy * kVolumeMax / kAdjustFullPx)), 0, kVolumeMax);
+        if (value == s_adj.volume) return;
+        s_adj.volume = value;   // 効かせるのは離したとき（stroke_end）
+    } else {
+        const int value = clamp_int(s_adj.start + static_cast<int>(std::lround(vx * (255 - kBrightnessMin) / kAdjustFullPx)), kBrightnessMin, 255);
+        if (value == s_adj.brightness) return;
+        s_adj.brightness = value;
+        M5.Display.setBrightness(static_cast<uint8_t>(value));
+    }
+    s_adj.changed = true;
+    s_adj.last = s_adj.axis;
+}
+
+// 離した。click: 動かさずに離した（タップ）。
+void stroke_end(bool click, uint32_t now_ms)
+{
+    if (!s_adj.pressed) return;
+    s_adj.pressed = false;
+    if (s_adj.ignore) return;
+    if (click) {
+        s_adj.active = !s_adj.active;
+        s_adj.last = Axis::None;
+        s_adj.touched_ms = now_ms;
+        if (s_adj.active) adjust_load();
+        ESP_LOGI(kTag, "[ADJUST] %s（音量 %d・明るさ %d）", s_adj.active ? "入" : "切", s_adj.volume, s_adj.brightness);
+        return;
+    }
+    if (!s_adj.active || !s_adj.changed) return;
+    s_adj.touched_ms = now_ms;
+    if (s_adj.axis == Axis::Volume) {
+        // 声で音量を変えたとき（voice_listen.cpp）と同じ順: 効かせる・設定に入れる・保存する・画面へ知らせる
+        const uint8_t volume = static_cast<uint8_t>(s_adj.volume);
+        voice_player_set_volume(volume);
+        nk_voice_config_set_volume(volume);
+        const esp_err_t err = nk_voice_config_save_volume();
+        nk_ble_notify_voice_volume(volume);
+        ESP_LOGI(kTag, "[ADJUST] 音量 %d -> %d%s", s_adj.start, s_adj.volume, err == ESP_OK ? "（保存した）" : "（保存できなかった）");
+    } else {
+        const bool saved = save_u8(kNvsKeyBright, static_cast<uint8_t>(s_adj.brightness));
+        ESP_LOGI(kTag, "[ADJUST] 明るさ %d -> %d%s", s_adj.start, s_adj.brightness, saved ? "（保存した）" : "（保存できなかった）");
+    }
+}
+
+// 明るさを変える（下限より暗くはしない）。シリアルの bright から。
+void set_brightness(int value, bool save)
+{
+    const uint8_t brightness = static_cast<uint8_t>(clamp_int(value, kBrightnessMin, 255));
+    M5.Display.setBrightness(brightness);
+    const bool saved = save && save_u8(kNvsKeyBright, brightness);
+    ESP_LOGI(kTag, "[BRIGHT] 明るさ=%u（下限 %d）%s", static_cast<unsigned>(brightness), kBrightnessMin,
+             save ? (saved ? "・保存した" : "・保存できなかった") : "・保存しない");
+}
+
+void request_touch_test(int kind, int a, int b)
+{
+    s_touch_test.store((static_cast<uint64_t>(kind) << 32) | (static_cast<uint64_t>(static_cast<uint16_t>(a)) << 16) | static_cast<uint16_t>(b));
+}
+
+}  // namespace
+
+void nk_sw_touch_step(uint32_t now_ms)
+{
+    // シリアルの tap / swipe: 本物のタッチと同じ道（押す → 動かす → 離す）を通す。bright は明るさを直に変える。
+    if (const uint64_t test = s_touch_test.exchange(0)) {
+        const int kind = static_cast<int>(test >> 32), a = static_cast<int16_t>(test >> 16), b = static_cast<int16_t>(test);
+        if (kind == 3) {
+            set_brightness(a, b != 0);
+        } else {
+            stroke_begin(now_ms);
+            if (kind == 2) stroke_move(a, b, now_ms);
+            stroke_end(kind == 1, now_ms);
+        }
+    }
+    if (M5.Touch.isEnabled()) {
+        const auto &t = M5.Touch.getDetail(0);
+        if (t.wasPressed()) stroke_begin(now_ms);
+        // 座標は、動き始めてから（M5Unified の flick / drag）だけ進む。押した位置からの移動で決める（足し込まないので、読み飛ばしてもずれない）
+        if (s_adj.pressed && t.isPressed() && (t.isFlicking() || t.isDragging())) stroke_move(t.distanceX(), t.distanceY(), now_ms);
+        if (t.wasReleased()) stroke_end(t.wasClicked(), now_ms);
+    }
+    if (s_adj.active && !s_adj.pressed && now_ms - s_adj.touched_ms >= kAdjustIdleMs) {
+        s_adj.active = false;
+        s_adj.last = Axis::None;
+        ESP_LOGI(kTag, "[ADJUST] 切（%u 秒触らなかった）", static_cast<unsigned>(kAdjustIdleMs / 1000));
+    }
+}
+
+void nk_sw_request_tap(void) { request_touch_test(1, 0, 0); }
+void nk_sw_request_swipe(int dx, int dy) { request_touch_test(2, dx, dy); }
+void nk_sw_request_brightness(int value, bool save) { request_touch_test(3, value, save ? 1 : 0); }
+uint8_t nk_sw_brightness(void) { return M5.Display.getBrightness(); }
 
 void nk_sw_request_talk(void) { s_talk_request.store(true); }
 bool nk_sw_take_talk_request(void) { return s_talk_request.exchange(false); }

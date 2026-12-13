@@ -809,14 +809,9 @@ extern "C" void app_main(void)
                 nk_imu_request_listen(false);
             }
         }
-        // 画面のどこかをタップしたら、話している・歌っている声を止める（下の StackChan の DLS-091 と同じ。何も話していなければ何もしない）。
-        if (has_display && M5.Touch.isEnabled()) {
-            bool tapped = false;
-            for (int i = 0, n = M5.Touch.getCount(); i < n; ++i) {
-                if (M5.Touch.getDetail(i).wasPressed()) tapped = true;
-            }
-            if (tapped && voice_player_speech_stop()) ESP_LOGI(kTag, "[TOUCH] タップ -> 声を止める");
-        }
+        // 画面のタッチ: 話している・歌っている最中に触れると声を止める。そうでないときのタップで、音量と明るさの調整の表示が出て、
+        // その間だけ、上下のスワイプで音量、左右のスワイプで明るさが変わる（stopwatch_ui.cpp）。
+        if (has_display) nk_sw_touch_step(button_ms);
 #else
         if (M5.BtnA.wasPressed()) {
             nk_imu_note_button(button_ms, true);
@@ -911,7 +906,7 @@ extern "C" void app_main(void)
 #endif
 #if CONFIG_NK_BOARD_STOPWATCH
         if (has_display) {
-            // マイクミュートの印（顔の真下の縁の近く）と、聞いている印（顔の左右の縁の弧）。顔・オーブと一緒に回る
+            // マイクミュートの印（顔の真下の縁の近く）・聞いている印（顔の左右の縁の弧）・音量と明るさの調整のゲージ。顔・オーブと一緒に回る
             nk_sw_draw_overlay(button_ms, force_redraw, nk_display_style_is_face(style) || draw_fallback,
                                sw_state == nk::OrbState::Listening, sw_state == nk::OrbState::Speaking);
             nk_sw_frame_end();

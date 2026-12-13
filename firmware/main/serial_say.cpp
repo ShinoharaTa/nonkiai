@@ -19,7 +19,7 @@
 #include "nk_event_core.h"
 #include "sdkconfig.h"
 #if CONFIG_NK_BOARD_STOPWATCH
-#include "stopwatch_ui.h"   // micmute・talk・surprise のコマンド。StopWatch のビルドだけ
+#include "stopwatch_ui.h"   // micmute・talk・surprise・tap・swipe・bright のコマンド。StopWatch のビルドだけ
 #endif
 
 namespace {
@@ -40,6 +40,8 @@ void usage() {
 #if CONFIG_NK_BOARD_STOPWATCH
           "micmute で今のマイクミュートの状態、micmute 0 / micmute 1 で切り替え（保存はしない）、micmute 0 save / micmute 1 save で切り替えて NVS に保存する（KEY B の短押しと同じ）。"
           "talk で対話を始める（KEY A の短押しと同じ）。surprise で驚きの声を 1 回話す（強い G・転がりが当たったのと同じ道）。"
+          "tap で画面のタップ 1 回（音量と明るさの調整の表示を出す・閉じる）、swipe <dx> <dy> で画面のスワイプ（画素。x 右・y 下。調整の表示が出ている間だけ、上下で音量・左右で明るさ）。"
+          "bright で今の画面の明るさ、bright <0〜255> で替える（下限より暗くはしない。保存はしない）、bright <0〜255> save で替えて NVS に保存する。"
 #endif
           );
 }
@@ -107,6 +109,8 @@ bool handle_stop(const char *line) {
 //   micmute / micmute 0 / micmute 1 / micmute 0 save / micmute 1 save  マイクミュートの状態を出す・切り替える（save で NVS に保存。KEY B の短押しと同じ）
 //   talk      対話を始める（KEY A の短押しと同じ。main のループが聞きとりを頼む）
 //   surprise  驚きの声を 1 回話す（強い G・転がりが当たったのと同じ道。サンプラが話す）
+//   tap / swipe <dx> <dy>  画面のタップ・スワイプ（本物のタッチと同じ道。main のループが行う）
+//   bright / bright <0〜255> [save]  画面の明るさを出す・替える（下限より暗くはしない）
 // 語の後ろが空白か行の終わりのときだけ、その語として受ける（同じ文字で始まる別の語は受けない）。受けたら、語の後ろ（空白を飛ばした位置）を返す。
 const char *match_word(const char *line, const char *word) {
     while (*line == ' ' || *line == '\t') ++line;
@@ -137,6 +141,39 @@ bool handle_stopwatch(const char *line) {
     if (match_word(line, "surprise")) {
         nk_sw_request_surprise();
         ESP_LOGI(kTag, "[SURPRISE] 驚きの声を頼んだ");
+        return true;
+    }
+    if (match_word(line, "tap")) {
+        nk_sw_request_tap();
+        ESP_LOGI(kTag, "[TOUCH] タップを頼んだ");
+        return true;
+    }
+    if (const char *p = match_word(line, "swipe")) {
+        char *end = nullptr;
+        const long dx = std::strtol(p, &end, 10);
+        const char *q = end;
+        const long dy = end != p ? std::strtol(q, &end, 10) : 0;
+        if (end == p || end == q || dx < -400 || dx > 400 || dy < -400 || dy > 400) {
+            ESP_LOGW(kTag, "不正な swipe: %s（swipe <dx> <dy>。それぞれ -400〜400 画素）", line);
+            return true;
+        }
+        nk_sw_request_swipe(static_cast<int>(dx), static_cast<int>(dy));
+        ESP_LOGI(kTag, "[TOUCH] スワイプ (%ld, %ld) を頼んだ", dx, dy);
+        return true;
+    }
+    if (const char *p = match_word(line, "bright")) {
+        if (*p == '\0' || *p == '\r' || *p == '\n') {
+            ESP_LOGI(kTag, "[BRIGHT] 明るさ=%u", (unsigned)nk_sw_brightness());
+            return true;
+        }
+        char *end = nullptr;
+        const long value = std::strtol(p, &end, 10);
+        if (end == p || value < 0 || value > 255) {
+            ESP_LOGW(kTag, "不正な bright: %s（bright <0〜255> [save]）", line);
+            return true;
+        }
+        while (*end == ' ' || *end == '\t') ++end;
+        nk_sw_request_brightness(static_cast<int>(value), std::strncmp(end, "save", 4) == 0);
         return true;
     }
     return false;
